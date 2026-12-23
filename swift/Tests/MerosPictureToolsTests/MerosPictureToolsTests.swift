@@ -68,6 +68,39 @@ final class MerosPictureToolsTests: XCTestCase {
         XCTAssertEqual(Array(out[0..<4]), [100, 100, 100, 255])
     }
 
+    /// The parade's tints and their rounding are the Flutter package's.
+    func testTheTraceIsTintedPerPanel() {
+        let parade = ScopeFrame(kind: .parade, width: 3, height: 1, data: [230, 255, 0])
+        XCTAssertEqual(parade.tracePixels(), [230, 73, 73, 230, 105, 240, 174, 255, 0, 0, 0, 0])
+        let waveform = ScopeFrame(kind: .waveform, width: 1, height: 1, data: [120])
+        XCTAssertEqual(waveform.tracePixels(), [109, 109, 109, 120])
+        XCTAssertNil(ScopeFrame(kind: .histogram, width: 1, height: 4, data: [0, 0, 0, 0]).tracePixels())
+    }
+
+    /// The vectorscope targets are the Rust crate's for every luma.
+    func testTheVectorscopeTargetsAreTheCrates() throws {
+        struct Target: Decodable {
+            let cb: Double
+            let cr: Double
+        }
+        struct Marks: Decodable { let targets: [Target] }
+        struct Graticule: Decodable {
+            let luma: PictureToolsParams.LumaWeights
+            let gain: Double
+            let graticule: Marks
+        }
+        struct All: Decodable { let graticules: [Graticule] }
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "graticule", withExtension: "json"))
+        for g in try JSONDecoder().decode(All.self, from: Data(contentsOf: file)).graticules {
+            let targets = ScopeView.targets(luma: g.luma, gain: CGFloat(g.gain))
+            XCTAssertEqual(targets.count, g.graticule.targets.count)
+            for (have, want) in zip(targets, g.graticule.targets) {
+                XCTAssertEqual(Double(have.cb), want.cb, accuracy: 1e-6)
+                XCTAssertEqual(Double(have.cr), want.cr, accuracy: 1e-6)
+            }
+        }
+    }
+
     private struct Cases: Decodable {
         struct Atlas: Decodable {
             let w: Int

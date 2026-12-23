@@ -4,7 +4,27 @@ import Foundation
 /// `PictureToolsParams`, in its JSON form.
 public struct PictureToolsParams: Codable, Equatable {
     public enum Range: String, Codable { case full, limited }
-    public enum LumaWeights: String, Codable { case bt709, bt601, bt2020 }
+    public enum LumaWeights: String, Codable {
+        case bt709, bt601, bt2020
+
+        /// R, G and B's weights in the luma.
+        public var weights: (Double, Double, Double) {
+            switch self {
+            case .bt709: return (0.2126, 0.7152, 0.0722)
+            case .bt601: return (0.299, 0.587, 0.114)
+            case .bt2020: return (0.2627, 0.6780, 0.0593)
+            }
+        }
+
+        /// What B − Y and R − Y are divided by for Cb and Cr.
+        public var chromaDivisors: (cb: Double, cr: Double) {
+            switch self {
+            case .bt709: return (1.8556, 1.5748)
+            case .bt601: return (1.772, 1.402)
+            case .bt2020: return (1.8814, 1.4746)
+            }
+        }
+    }
     public enum FalseColorOutside: String, Codable { case picture, grayscale }
 
     public struct FalseColorBand: Codable, Equatable {

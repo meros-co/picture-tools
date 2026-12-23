@@ -54,9 +54,9 @@ public struct ScopeFrame: Equatable {
         return run(nil)
     }
 
-    /// The trace as an image, tinted per parade panel; nil for the
-    /// histogram, which is drawn as curves.
-    func traceImage(trace: (CGFloat, CGFloat, CGFloat), panels: [(CGFloat, CGFloat, CGFloat)]) -> CGImage? {
+    /// The trace as premultiplied RGBA at the frame's size, tinted per
+    /// parade panel; nil for the histogram, which is drawn as curves.
+    func tracePixels() -> [UInt8]? {
         guard kind != .histogram, width > 0, height > 0 else { return nil }
         var px = [UInt8](repeating: 0, count: width * height * 4)
         let count = kind == .parade ? 3 : 1
@@ -66,21 +66,43 @@ public struct ScopeFrame: Equatable {
                 let i = y * width + x
                 let v = i < data.count ? data[i] : 0
                 if v == 0 { continue }
-                let c = kind == .parade ? panels[min(x / panelWidth, 2)] : trace
+                let c = kind == .parade ? ScopeColors.channels[min(x / panelWidth, 2)] : ScopeColors.trace
                 let o = i * 4
-                px[o] = UInt8(c.0 * CGFloat(v))
-                px[o + 1] = UInt8(c.1 * CGFloat(v))
-                px[o + 2] = UInt8(c.2 * CGFloat(v))
+                px[o] = UInt8(Int(c.r) * Int(v) / 255)
+                px[o + 1] = UInt8(Int(c.g) * Int(v) / 255)
+                px[o + 2] = UInt8(Int(c.b) * Int(v) / 255)
                 px[o + 3] = v
             }
         }
-        guard let provider = CGDataProvider(data: Data(px) as CFData) else { return nil }
+        return px
+    }
+
+    /// ``tracePixels()`` as an image.
+    func traceImage() -> CGImage? {
+        guard let px = tracePixels(), let provider = CGDataProvider(data: Data(px) as CFData) else { return nil }
         return CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
+}
+
+/// The colors a scope is drawn in, as the Flutter package's.
+enum ScopeColors {
+    struct RGB: Equatable {
+        let r: UInt8
+        let g: UInt8
+        let b: UInt8
+
+        func color(opacity: Double) -> Color {
+            Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255, opacity: opacity)
+        }
+    }
+
+    static let trace = RGB(r: 0xE8, g: 0xE8, b: 0xE8)
+    /// Red, green and blue: the parade's panels and the histogram's curves.
+    static let channels = [RGB(r: 0xFF, g: 0x52, b: 0x52), RGB(r: 0x69, g: 0xF0, b: 0xAE), RGB(r: 0x44, g: 0x8A, b: 0xFF)]
 }
 
 /// Draws a scope with its graticule: IRE lines on the waveform and parade
@@ -91,16 +113,31 @@ public struct ScopeView: View {
     public let frame: ScopeFrame
     /// The gain the vectorscope was computed with.
     public var vectorscopeGain: CGFloat = 1
+    /// The luma the vectorscope was computed with, for the targets.
+    public var luma: PictureToolsParams.LumaWeights = .bt709
 
-    public init(_ frame: ScopeFrame, vectorscopeGain: CGFloat = 1) {
+    public init(_ frame: ScopeFrame, vectorscopeGain: CGFloat = 1, luma: PictureToolsParams.LumaWeights = .bt709) {
         self.frame = frame
         self.vectorscopeGain = vectorscopeGain
+        self.luma = luma
+    }
+
+    /// Where each of the 75% bars lands on the vectorscope, from the center
+    /// as a fraction of its side: Cb across, Cr up (the Rust crate's
+    /// `scopes::graticule`).
+    static func targets(luma: PictureToolsParams.LumaWeights, gain: CGFloat) -> [(cb: CGFloat, cr: CGFloat)] {
+        let (wr, wg, wb) = luma.weights
+        let divisors = luma.chromaDivisors
+        return bars.map { b in
+            let y = CGFloat(wr) * b.0 + CGFloat(wg) * b.1 + CGFloat(wb) * b.2
+            return ((b.2 - y) / CGFloat(divisors.cb) * gain / 256, (b.0 - y) / CGFloat(divisors.cr) * gain / 256)
+        }
     }
 
     static let bars: [(CGFloat, CGFloat, CGFloat)] = [(191, 191, 0), (0, 191, 191), (0, 191, 0), (191, 0, 191), (191, 0, 0), (0, 0, 191)]
 
     public var body: some View {
-        let image = frame.traceImage(trace: (0.91, 0.91, 0.91), panels: [(1, 0.32, 0.32), (0.41, 0.94, 0.68), (0.27, 0.54, 1)])
+        let image = frame.traceImage()
         Canvas { context, size in
             let grid = GraphicsContext.Shading.color(.white.opacity(0.2))
             switch frame.kind {
@@ -128,18 +165,15 @@ public struct ScopeView: View {
                     Path { $0.move(to: center); $0.addLine(to: CGPoint(x: center.x + cos(skin) * side / 2, y: center.y - sin(skin) * side / 2)) },
                     with: .color(Color(red: 1, green: 0.67, blue: 0.57).opacity(0.7)))
                 let box = side / 40
-                for b in Self.bars {
-                    let y = 0.2126 * b.0 + 0.7152 * b.1 + 0.0722 * b.2
-                    let cb = (b.2 - y) / 1.8556 * vectorscopeGain / 256
-                    let cr = (b.0 - y) / 1.5748 * vectorscopeGain / 256
-                    let at = CGPoint(x: center.x + cb * side, y: center.y - cr * side)
+                for t in Self.targets(luma: luma, gain: vectorscopeGain) {
+                    let at = CGPoint(x: center.x + t.cb * side, y: center.y - t.cr * side)
                     context.stroke(Path(CGRect(x: at.x - box / 2, y: at.y - box / 2, width: box, height: box)), with: grid)
                 }
                 if let image { context.draw(Image(decorative: image, scale: 1), in: CGRect(origin: origin, size: CGSize(width: side, height: side))) }
             case .histogram:
                 let bins = frame.width
                 guard bins > 1 else { return }
-                let rows: [Color] = [.white.opacity(0.6), .red.opacity(0.35), .green.opacity(0.35), .blue.opacity(0.35)]
+                let rows = [ScopeColors.trace.color(opacity: 0.6)] + ScopeColors.channels.map { $0.color(opacity: 0.35) }
                 for r in stride(from: 3, through: 0, by: -1) {
                     var p = Path()
                     p.move(to: CGPoint(x: 0, y: size.height))

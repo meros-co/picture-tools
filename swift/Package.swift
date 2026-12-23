@@ -27,7 +27,7 @@ let package = Package(
             name: "MerosPictureToolsTests",
             dependencies: ["MerosPictureTools"],
             path: "Tests/MerosPictureToolsTests",
-            resources: [.copy("Resources/shader_cases.json")]
+            resources: [.copy("Resources/shader_cases.json"), .copy("Resources/graticule.json")]
         ),
     ]
 )

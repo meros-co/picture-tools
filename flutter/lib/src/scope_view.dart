@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 
+import 'params.dart';
+
 /// The scope kinds, as the Rust crate's `ScopeKind`.
 enum ScopeKind { waveform, parade, vectorscope, histogram }
 
@@ -47,7 +49,13 @@ class ScopeColors {
 /// targets, the skin-tone line and the edge on the vectorscope, and the
 /// histogram's four channels overlaid.
 class ScopeView extends StatefulWidget {
-  const ScopeView(this.frame, {super.key, this.colors = const ScopeColors(), this.vectorscopeGain = 1.0});
+  const ScopeView(
+    this.frame, {
+    super.key,
+    this.colors = const ScopeColors(),
+    this.vectorscopeGain = 1.0,
+    this.luma = LumaWeights.bt709,
+  });
 
   final ScopeFrame frame;
   final ScopeColors colors;
@@ -55,6 +63,9 @@ class ScopeView extends StatefulWidget {
   /// The gain the vectorscope was computed with (its `Shape`), for the
   /// targets.
   final double vectorscopeGain;
+
+  /// The luma the vectorscope was computed with, for the targets.
+  final LumaWeights luma;
 
   @override
   State<ScopeView> createState() => _ScopeViewState();
@@ -123,6 +134,7 @@ class _ScopeViewState extends State<ScopeView> {
           trace: _traceOf?.kind == widget.frame.kind ? _trace : null,
           colors: widget.colors,
           vectorscopeGain: widget.vectorscopeGain,
+          luma: widget.luma,
         ),
         size: Size.infinite,
       );
@@ -155,14 +167,21 @@ Uint8List? tracePixels(ScopeFrame f, ScopeColors colors) {
 
 /// Paints a scope; see [ScopeView].
 class ScopePainter extends CustomPainter {
-  ScopePainter(this.frame, {this.trace, this.colors = const ScopeColors(), this.vectorscopeGain = 1.0});
+  ScopePainter(
+    this.frame, {
+    this.trace,
+    this.colors = const ScopeColors(),
+    this.vectorscopeGain = 1.0,
+    this.luma = LumaWeights.bt709,
+  });
 
   final ScopeFrame frame;
   final ui.Image? trace;
   final ScopeColors colors;
   final double vectorscopeGain;
+  final LumaWeights luma;
 
-  /// The 75% bars (BT.709, full range) as (R, G, B), for the targets.
+  /// The 75% bars (full range) as (R, G, B), for the targets.
   static const bars = [
     [191, 191, 0],
     [0, 191, 191],
@@ -171,6 +190,18 @@ class ScopePainter extends CustomPainter {
     [191, 0, 0],
     [0, 0, 191],
   ];
+
+  /// Where each of [bars] lands on the vectorscope, from the center as a
+  /// fraction of its side: Cb across, Cr up (the Rust crate's
+  /// `scopes::graticule`).
+  static List<(double cb, double cr)> targets(LumaWeights luma, double gain) {
+    final [wr, wg, wb] = luma.weights;
+    return [
+      for (final [r, g, b] in bars)
+        if (wr * r + wg * g + wb * b case final yy)
+          ((b - yy) / luma.cbDivisor * gain / 256, (r - yy) / luma.crDivisor * gain / 256),
+    ];
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -207,10 +238,7 @@ class ScopePainter extends CustomPainter {
         );
         // Each 75% bar's target: Cb, Cr of the bar at the scope's gain.
         final box = side / 40;
-        for (final b in bars) {
-          final yy = 0.2126 * b[0] + 0.7152 * b[1] + 0.0722 * b[2];
-          final cb = (b[2] - yy) / 1.8556 * vectorscopeGain / 256;
-          final cr = (b[0] - yy) / 1.5748 * vectorscopeGain / 256;
+        for (final (cb, cr) in targets(luma, vectorscopeGain)) {
           canvas.drawRect(
             Rect.fromCenter(center: center + Offset(cb * side, -cr * side), width: box, height: box),
             line..style = PaintingStyle.stroke,
@@ -246,5 +274,5 @@ class ScopePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(ScopePainter old) => old.frame != frame || old.trace != trace || old.colors != colors;
+  bool shouldRepaint(ScopePainter old) => old.frame != frame || old.trace != trace || old.colors != colors || old.vectorscopeGain != vectorscopeGain || old.luma != luma;
 }

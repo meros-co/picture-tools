@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -96,4 +98,22 @@ void main() {
     expect(px[at(300) + 2] > px[at(300)], isTrue, reason: 'blue panel');
     expect(tracePixels(_histogram(), const ScopeColors()), isNull);
   });
+
+  final graticules = (jsonDecode(File('test/fixtures/graticule.json').readAsStringSync())['graticules'] as List)
+      .cast<Map<String, dynamic>>();
+  for (final g in graticules) {
+    test('the vectorscope targets are the Rust crate\'s: ${g['luma']} at gain ${g['gain']}', () {
+      final luma = LumaWeights.values.byName(g['luma'] as String);
+      final [cbDivisor, crDivisor] = (g['chroma_divisors'] as List).cast<num>();
+      expect(luma.cbDivisor, closeTo(cbDivisor, 1e-6));
+      expect(luma.crDivisor, closeTo(crDivisor, 1e-6));
+      final want = ((g['graticule'] as Map)['targets'] as List).cast<Map<String, dynamic>>();
+      final targets = ScopePainter.targets(luma, (g['gain'] as num).toDouble());
+      expect(targets.length, want.length);
+      for (final (i, (cb, cr)) in targets.indexed) {
+        expect(cb, closeTo(want[i]['cb'] as num, 1e-6), reason: '${want[i]['name']}');
+        expect(cr, closeTo(want[i]['cr'] as num, 1e-6), reason: '${want[i]['name']}');
+      }
+    });
+  }
 }

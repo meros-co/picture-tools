@@ -5,12 +5,16 @@ enum PictureRange { full, limited }
 
 /// The luma weights the tools measure with.
 enum LumaWeights {
-  bt709([0.2126, 0.7152, 0.0722]),
-  bt601([0.299, 0.587, 0.114]),
-  bt2020([0.2627, 0.6780, 0.0593]);
+  bt709([0.2126, 0.7152, 0.0722], 1.8556, 1.5748),
+  bt601([0.299, 0.587, 0.114], 1.772, 1.402),
+  bt2020([0.2627, 0.6780, 0.0593], 1.8814, 1.4746);
 
-  const LumaWeights(this.weights);
+  const LumaWeights(this.weights, this.cbDivisor, this.crDivisor);
   final List<double> weights;
+
+  /// What B - Y and R - Y are divided by for Cb and Cr.
+  final double cbDivisor;
+  final double crDivisor;
 }
 
 /// How zebras are drawn.
