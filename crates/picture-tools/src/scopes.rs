@@ -263,14 +263,35 @@ impl Picture {
     /// NV12 4:2:0 (a Y plane, then interleaved Cb Cr), limited range,
     /// matrix by `o.luma`; both planes `stride` bytes per row.
     pub fn from_nv12(px: &[u8], w: u32, h: u32, stride: u32, o: &ScopeOptions) -> Picture {
-        let (w, h, s) = (w as usize, h as usize, stride as usize);
-        let uv = s * h;
-        let h = if px.len() >= uv + s * h.div_ceil(2) { h } else { 0 };
+        let (y, uv) = px.split_at((stride as usize * h as usize).min(px.len()));
+        let rows = (h as usize).div_ceil(2);
+        let h = if uv.len() >= stride as usize * rows { h } else { 0 };
+        Picture::from_420((y, stride), (uv, stride), w, h, 1, o)
+    }
+
+    /// P010 4:2:0 (10 bits at the top of each little-endian 16-bit sample):
+    /// a Y plane and an interleaved Cb Cr one, each with its own bytes per
+    /// row, as a camera hands them over. Read as [`from_nv12`](Self::from_nv12)
+    /// reads 8 bits, from each sample's top 8: limited range, matrix by
+    /// `o.luma` (BT.2020 for HDR).
+    pub fn from_p010(y: &[u8], y_stride: u32, uv: &[u8], uv_stride: u32, w: u32, h: u32, o: &ScopeOptions) -> Picture {
+        // A plane's last row may end with its last sample, short of the stride.
+        let holds = |plane: &[u8], stride: u32, bytes: usize, rows: usize| rows == 0 || plane.len() >= stride as usize * (rows - 1) + bytes;
+        let (cols, rows) = (w as usize, h as usize);
+        let whole = holds(y, y_stride, cols * 2, rows) && holds(uv, uv_stride, cols.div_ceil(2) * 4, rows.div_ceil(2));
+        Picture::from_420((y, y_stride), (uv, uv_stride), w, if whole { h } else { 0 }, 2, o)
+    }
+
+    /// Limited-range 4:2:0 with interleaved chroma, from the top byte of
+    /// each `sample`-byte little-endian sample; planes with their strides.
+    fn from_420((yp, ys): (&[u8], u32), (cp, cs): (&[u8], u32), w: u32, h: u32, sample: usize, o: &ScopeOptions) -> Picture {
+        let (ys, cs) = (ys as usize, cs as usize);
+        let top = sample - 1;
         let luma = o.luma;
         let full = ScopeOptions { range: Range::Full, ..*o };
-        Picture::build(w, h, &full, |x, y| {
-            let c = uv + (y / 2) * s + (x / 2) * 2;
-            yuv_to_rgb(px[y * s + x], px[c], px[c + 1], luma)
+        Picture::build(w as usize, h as usize, &full, |x, y| {
+            let c = (y / 2) * cs + (x / 2) * 2 * sample + top;
+            yuv_to_rgb(yp[y * ys + x * sample + top], cp[c], cp[c + sample], luma)
         })
     }
 
@@ -698,6 +719,52 @@ pub(crate) mod tests {
         let (rx, ry) = lit(BARS[5]);
         let (cx, cy) = lit(BARS[2]);
         assert!(rx < 128 && ry < 128 && cx > 128 && cy > 128);
+    }
+
+    /// Ten-bit bars reach the RGB 8-bit ones do, in either matrix, from
+    /// planes with their own strides and a last row that ends early.
+    #[test]
+    fn p010_reads_as_nv12_does() {
+        let (w, h) = (64usize, 6usize);
+        let (ys, cs) = (w * 2 + 16, w * 2 + 32);
+        for luma in [LumaWeights::Bt709, LumaWeights::Bt2020] {
+            let o = ScopeOptions { luma, ..ScopeOptions::CONTROLLER };
+            let [wr, wg, wb] = luma.weights();
+            let (db, dr) = chroma_divisors(luma);
+            let codes = |c: [u8; 3]| {
+                let (r, g, b) = (c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
+                let y = wr * r + wg * g + wb * b;
+                [16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / db, 128.0 + 224.0 * (r - y) / dr].map(|v| v.round() as u16)
+            };
+            let (mut nv12, mut nv12_uv) = (Vec::new(), Vec::new());
+            let (mut y10, mut uv10) = (vec![0u8; ys * h], vec![0u8; cs * h / 2]);
+            for row in 0..h {
+                for x in 0..w {
+                    let [y, cb, cr] = codes(BARS[x * 8 / w]);
+                    // The low two of the ten bits don't show in 8.
+                    let ten = |v: u16| ((v << 2 | 3) << 6).to_le_bytes();
+                    nv12.push(y as u8);
+                    y10[row * ys + x * 2..][..2].copy_from_slice(&ten(y));
+                    if row % 2 == 0 && x % 2 == 0 {
+                        nv12_uv.extend([cb as u8, cr as u8]);
+                        uv10[row / 2 * cs + x * 2..][..2].copy_from_slice(&ten(cb));
+                        uv10[row / 2 * cs + x * 2 + 2..][..2].copy_from_slice(&ten(cr));
+                    }
+                }
+            }
+            nv12.extend(nv12_uv);
+            y10.truncate(ys * (h - 1) + w * 2);
+            uv10.truncate(cs * (h / 2 - 1) + w * 2);
+            let want = Picture::from_nv12(&nv12, w as u32, h as u32, w as u32, &o);
+            let have = Picture::from_p010(&y10, ys as u32, &uv10, cs as u32, w as u32, h as u32, &o);
+            assert_eq!(have, want, "{luma:?}");
+            for (x, px) in have.pixels()[..w].iter().enumerate() {
+                let bar = BARS[x * 8 / w];
+                assert!((0..3).all(|c| px[c].abs_diff(bar[c]) <= 2), "{luma:?}: {px:?} is {bar:?}");
+            }
+            // Short planes give an empty picture, not a panic.
+            assert_eq!(Picture::from_p010(&y10[1..], ys as u32, &uv10, cs as u32, w as u32, h as u32, &o).size().1, 0);
+        }
     }
 
     /// Each luma's bars land on its own graticule's targets, at any gain.
