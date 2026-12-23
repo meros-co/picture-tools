@@ -71,9 +71,20 @@ public struct PictureToolsParams: Codable, Equatable {
     public struct Peaking: Codable, Equatable {
         public var threshold: Float
         public var color: [Float]
-        public init(threshold: Float, color: [Float] = [1, 0, 0]) {
+        /// Red, for JSON that names no color too.
+        public static let defaultColor: [Float] = [1, 0, 0]
+
+        public init(threshold: Float, color: [Float] = Peaking.defaultColor) {
             self.threshold = threshold
             self.color = color
+        }
+
+        enum CodingKeys: String, CodingKey { case threshold, color }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            threshold = try c.decode(Float.self, forKey: .threshold)
+            color = try c.decodeIfPresent([Float].self, forKey: .color) ?? Self.defaultColor
         }
     }
 
@@ -113,8 +124,15 @@ public struct PictureToolsParams: Codable, Equatable {
         .init(0.99, 2, [1.0, 0.1, 0.1]),
     ]
 
-    /// True when nothing is changed.
-    public var isIdentity: Bool { !lut && falseColor == nil && zebras.isEmpty && peaking == nil }
+    /// True when the tools change nothing, so the pass can be skipped:
+    /// peaking at a threshold of 0 or less is off too.
+    public var isIdentity: Bool { !lut && falseColor == nil && zebras.isEmpty && (peaking?.threshold ?? 0) <= 0 }
+
+    /// True when the output changes with time (animated zebras).
+    public var animates: Bool {
+        guard case .animated = zebraStyle else { return false }
+        return !zebras.isEmpty
+    }
 
     /// The JSON the C ABI takes, with the output size and LUT size added.
     func json(width: Float, height: Float, lutSize: UInt32) -> String {

@@ -31,4 +31,23 @@ void main() {
     final table = jsonDecode(File('../shaders/uniforms.json').readAsStringSync());
     expect(const PictureToolsParams().uniforms(width: 1, height: 1).length, table['floats']);
   });
+
+  test('peaking without a color in JSON is red, in 64 floats', () {
+    final p = PictureToolsParams.fromJson({
+      'peaking': {'threshold': 0.12},
+    });
+    expect(p.peaking!.color, [1.0, 0.0, 0.0]);
+    final u = p.uniforms(width: 1, height: 1);
+    expect(u.length, 64);
+    expect(u.sublist(61), [1.0, 0.0, 0.0]);
+  });
+
+  test('identity is the Rust crate\'s rule', () {
+    expect(const PictureToolsParams().isIdentity, isTrue);
+    expect(const PictureToolsParams(peaking: Peaking(0)).isIdentity, isTrue);
+    expect(const PictureToolsParams(peaking: Peaking(-0.1)).isIdentity, isTrue);
+    expect(const PictureToolsParams(peaking: Peaking(0.1)).isIdentity, isFalse);
+    expect(const PictureToolsParams(lut: true).isIdentity, isFalse);
+    expect(const PictureToolsParams(zebras: [Zebra(0.95)]).isIdentity, isFalse);
+  });
 }

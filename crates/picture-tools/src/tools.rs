@@ -46,6 +46,24 @@ impl LumaWeights {
     }
 }
 
+/// What JSON that leaves a number out gets, as every package's own
+/// defaults: stripes 8 px wide moving 40 px a second, and red peaking.
+const STRIPE_PX: f32 = 8.0;
+const SPEED_PX_PER_S: f32 = 40.0;
+const PEAKING_COLOR: [f32; 3] = [1.0, 0.0, 0.0];
+
+fn stripe_px() -> f32 {
+    STRIPE_PX
+}
+
+fn speed_px_per_s() -> f32 {
+    SPEED_PX_PER_S
+}
+
+fn peaking_color() -> [f32; 3] {
+    PEAKING_COLOR
+}
+
 /// How zebras are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "style")]
@@ -53,15 +71,23 @@ pub enum ZebraStyle {
     /// Still stripes `stripe_px` wide mixed over the picture in black and
     /// white (60% for the first zebra, on one diagonal; 50% for the second,
     /// on the other).
-    Static { stripe_px: f32 },
+    Static {
+        #[serde(default = "stripe_px")]
+        stripe_px: f32,
+    },
     /// Dark gray (0.06) stripes `stripe_px` wide replacing the picture,
     /// moving along the diagonal at `speed_px_per_s`.
-    Animated { stripe_px: f32, speed_px_per_s: f32 },
+    Animated {
+        #[serde(default = "stripe_px")]
+        stripe_px: f32,
+        #[serde(default = "speed_px_per_s")]
+        speed_px_per_s: f32,
+    },
 }
 
 impl Default for ZebraStyle {
     fn default() -> Self {
-        ZebraStyle::Static { stripe_px: 8.0 }
+        ZebraStyle::Static { stripe_px: STRIPE_PX }
     }
 }
 
@@ -139,6 +165,7 @@ pub struct FalseColor {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Peaking {
     pub threshold: f32,
+    #[serde(default = "peaking_color")]
     pub color: [f32; 3],
 }
 
@@ -162,6 +189,12 @@ impl PictureToolsParams {
     /// peaking (a renderer can skip the pass).
     pub fn is_identity(&self) -> bool {
         !self.lut && self.false_color.is_none() && self.zebras.is_empty() && self.peaking.is_none_or(|p| p.threshold <= 0.0)
+    }
+
+    /// True when the output changes with time (animated zebras), so a
+    /// renderer has to draw a still picture again.
+    pub fn animates(&self) -> bool {
+        !self.zebras.is_empty() && matches!(self.zebra_style, ZebraStyle::Animated { .. })
     }
 }
 
@@ -287,7 +320,7 @@ pub fn uniforms_for(p: &PictureToolsParams, size: [f32; 2], lut_size: u32, time_
             "u_zebra_speed" => vec![speed],
             "u_zebra_style" => vec![style],
             "u_peak" => vec![p.peaking.map_or(0.0, |k| k.threshold.max(0.0))],
-            "u_peak_color" => p.peaking.map_or(vec![1.0, 0.0, 0.0], |k| k.color.to_vec()),
+            "u_peak_color" => p.peaking.map_or(PEAKING_COLOR.to_vec(), |k| k.color.to_vec()),
             _ => continue, // samplers
         };
         values.push(v);
@@ -696,6 +729,41 @@ mod tests {
         assert!(PictureToolsParams::default().is_identity());
         assert!(!PictureToolsParams { lut: true, ..Default::default() }.is_identity());
         assert!(!PictureToolsParams { zebras: vec![Zebra { level: 0.9, band: None }], ..Default::default() }.is_identity());
+    }
+
+    /// Peaking that is on but at a threshold of 0 or less draws nothing.
+    #[test]
+    fn peaking_without_a_threshold_is_identity() {
+        let peak = |threshold| PictureToolsParams { peaking: Some(Peaking { threshold, color: PEAKING_COLOR }), ..Default::default() };
+        assert!(peak(0.0).is_identity() && peak(-0.1).is_identity());
+        assert!(!peak(0.1).is_identity());
+    }
+
+    #[test]
+    fn only_animated_zebras_change_with_time() {
+        let animated = ZebraStyle::Animated { stripe_px: 8.0, speed_px_per_s: 40.0 };
+        let zebras = vec![Zebra { level: 0.9, band: None }];
+        assert!(PictureToolsParams { zebras: zebras.clone(), zebra_style: animated, ..Default::default() }.animates());
+        assert!(!PictureToolsParams { zebras, ..Default::default() }.animates(), "still stripes");
+        assert!(!PictureToolsParams { zebra_style: animated, ..Default::default() }.animates(), "no zebras");
+    }
+
+    #[test]
+    fn json_that_leaves_numbers_out_takes_the_defaults() {
+        let read = |json: &str| serde_json::from_str::<PictureToolsParams>(json);
+        assert_eq!(read(r#"{"zebra_style":{"style":"static"}}"#).unwrap().zebra_style, ZebraStyle::Static { stripe_px: 8.0 });
+        assert_eq!(
+            read(r#"{"zebra_style":{"style":"animated"}}"#).unwrap().zebra_style,
+            ZebraStyle::Animated { stripe_px: 8.0, speed_px_per_s: 40.0 }
+        );
+        assert_eq!(
+            read(r#"{"peaking":{"threshold":0.12}}"#).unwrap().peaking,
+            Some(Peaking { threshold: 0.12, color: [1.0, 0.0, 0.0] })
+        );
+        // Names it doesn't know are still refused.
+        assert!(read(r#"{"luma":"bt470"}"#).is_err());
+        assert!(read(r#"{"range":"wide"}"#).is_err());
+        assert!(read(r#"{"zebra_style":{"style":"dotted"}}"#).is_err());
     }
 
     #[test]

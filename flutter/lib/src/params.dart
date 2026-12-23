@@ -85,7 +85,11 @@ class FalseColor {
 /// Focus peaking: where the luma Laplacian exceeds [threshold], [color].
 @immutable
 class Peaking {
-  const Peaking(this.threshold, {this.color = const [1.0, 0.0, 0.0]});
+  const Peaking(this.threshold, {this.color = defaultColor});
+
+  /// Red, for JSON that names no color too.
+  static const defaultColor = [1.0, 0.0, 0.0];
+
   final double threshold;
   final List<double> color;
 }
@@ -155,11 +159,18 @@ class PictureToolsParams {
               speedPxPerS: (style?['speed_px_per_s'] as num? ?? 40).toDouble(),
             )
           : StaticZebras(stripePx: (style?['stripe_px'] as num? ?? 8).toDouble()),
-      peaking: peak == null ? null : Peaking((peak['threshold'] as num).toDouble(), color: nums(peak['color'])),
+      peaking: peak == null
+          ? null
+          : Peaking(
+              (peak['threshold'] as num).toDouble(),
+              color: peak['color'] == null ? Peaking.defaultColor : nums(peak['color']),
+            ),
     );
   }
 
-  bool get isIdentity => !lut && falseColor == null && zebras.isEmpty && peaking == null;
+  /// True when the tools change nothing, so the pass can be skipped:
+  /// peaking at a threshold of 0 or less is off too.
+  bool get isIdentity => !lut && falseColor == null && zebras.isEmpty && (peaking?.threshold ?? 0) <= 0;
 
   /// True when the output changes with time (animated zebras).
   bool get animates => zebras.isNotEmpty && zebraStyle is AnimatedZebras;
@@ -209,7 +220,7 @@ class PictureToolsParams {
       ..add(speed)
       ..add(style)
       ..add(peaking == null || peaking!.threshold < 0 ? 0 : peaking!.threshold)
-      ..addAll(peaking?.color ?? const [1.0, 0.0, 0.0]);
+      ..addAll(peaking?.color ?? Peaking.defaultColor);
     return out;
   }
 }

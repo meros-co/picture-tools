@@ -15,6 +15,23 @@ final class MerosPictureToolsTests: XCTestCase {
         XCTAssertEqual(Array(u[0..<3]), [640, 360, 2])
     }
 
+    func testIdentityAnimationAndDefaultsAreTheCrates() throws {
+        var p = PictureToolsParams()
+        XCTAssertTrue(p.isIdentity)
+        p.peaking = .init(threshold: 0)
+        XCTAssertTrue(p.isIdentity)
+        p.peaking = .init(threshold: 0.1)
+        XCTAssertFalse(p.isIdentity)
+        p.zebraStyle = .animated(stripePx: 8, speedPxPerS: 40)
+        XCTAssertFalse(p.animates)
+        p.zebras = [.init(level: 0.9)]
+        XCTAssertTrue(p.animates)
+        p.zebraStyle = .still(stripePx: 8)
+        XCTAssertFalse(p.animates)
+        let peaking = try JSONDecoder().decode(PictureToolsParams.Peaking.self, from: Data(#"{"threshold":0.12}"#.utf8))
+        XCTAssertEqual(peaking, .init(threshold: 0.12, color: [1, 0, 0]))
+    }
+
     func testScopesThroughTheABI() {
         let px = [UInt8](repeating: 128, count: 64 * 36 * 4)
         let frame = px.withUnsafeBytes { ScopeFrame.compute(.waveform, format: .rgba, pixels: $0, width: 64, height: 36, stride: 256) }
