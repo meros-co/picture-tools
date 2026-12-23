@@ -143,12 +143,53 @@ fn sample_step(width: usize) -> usize {
 }
 
 /// Cb and Cr divisors (2(1 − Kb), 2(1 − Kr)) for the weights.
-fn chroma_divisors(luma: LumaWeights) -> (f32, f32) {
+pub fn chroma_divisors(luma: LumaWeights) -> (f32, f32) {
     match luma {
         LumaWeights::Bt709 => (1.8556, 1.5748),
         LumaWeights::Bt601 => (1.772, 1.402),
         LumaWeights::Bt2020 => (1.8814, 1.4746),
     }
+}
+
+/// The 75% color bars (full range) a vectorscope's graticule marks.
+pub const BARS_75: [(&str, [f32; 3]); 6] = [
+    ("Yl", [191.0, 191.0, 0.0]),
+    ("Cy", [0.0, 191.0, 191.0]),
+    ("G", [0.0, 191.0, 0.0]),
+    ("Mg", [191.0, 0.0, 191.0]),
+    ("R", [191.0, 0.0, 0.0]),
+    ("B", [0.0, 0.0, 191.0]),
+];
+
+/// A color bar's place on a vectorscope, from the center as a fraction of
+/// the scope's side: `cb` to the right, `cr` up.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Target {
+    pub name: &'static str,
+    pub cb: f32,
+    pub cr: f32,
+}
+
+/// What a vectorscope's graticule marks, for a scope computed with the same
+/// luma and gain.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Graticule {
+    /// The [`BARS_75`], in order.
+    pub targets: [Target; 6],
+    /// The skin-tone line's angle from +Cb, Cr up.
+    pub skin_tone_degrees: f32,
+}
+
+/// The graticule for scopes measured with `luma` at `gain` (the `Shape`'s
+/// `vectorscope_gain`).
+pub fn graticule(luma: LumaWeights, gain: f32) -> Graticule {
+    let [wr, wg, wb] = luma.weights();
+    let (db, dr) = chroma_divisors(luma);
+    let targets = BARS_75.map(|(name, [r, g, b])| {
+        let y = wr * r + wg * g + wb * b;
+        Target { name, cb: (b - y) / db * gain / 256.0, cr: (r - y) / dr * gain / 256.0 }
+    });
+    Graticule { targets, skin_tone_degrees: 123.0 }
 }
 
 /// Limited-range YUV (16–235, 16–240) to full-range RGB.
@@ -657,6 +698,28 @@ pub(crate) mod tests {
         let (rx, ry) = lit(BARS[5]);
         let (cx, cy) = lit(BARS[2]);
         assert!(rx < 128 && ry < 128 && cx > 128 && cy > 128);
+    }
+
+    /// Each luma's bars land on its own graticule's targets, at any gain.
+    #[test]
+    fn bars_land_on_the_graticule_of_every_luma() {
+        for luma in [LumaWeights::Bt709, LumaWeights::Bt601, LumaWeights::Bt2020] {
+            for gain in [1.0, 1.25] {
+                let shape = Shape { vectorscope_gain: gain, ..Shape::CONTROLLER };
+                let o = ScopeOptions { luma, shape, ..ScopeOptions::CONTROLLER };
+                for (t, (name, rgb)) in graticule(luma, gain).targets.iter().zip(BARS_75) {
+                    assert_eq!(t.name, name);
+                    let c = rgb.map(|v| v as u8);
+                    let v = compute(ScopeKind::Vectorscope, &Picture::from_rgba(&[c[0], c[1], c[2], 255], 1, 1, 4, &o), &o);
+                    let lit = v.data.iter().position(|&n| n > 0).unwrap();
+                    // A cell's rounding, and that of the scope's 8-bit luma.
+                    let near = |cell: usize, want: f32| (cell as f32 - want).abs() <= 0.5 + 0.5 * gain;
+                    assert!(near(lit % 256, 128.0 + t.cb * 256.0) && near(lit / 256, 128.0 - t.cr * 256.0), "{luma:?} {gain} {name}");
+                }
+            }
+        }
+        let red = |luma| graticule(luma, 1.0).targets[4];
+        assert!((red(LumaWeights::Bt709).cb - red(LumaWeights::Bt601).cb).abs() > 0.01, "the targets differ by luma");
     }
 
     #[test]

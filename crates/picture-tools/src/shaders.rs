@@ -11,6 +11,10 @@ pub const GLES3_FRAGMENT: &str = include_str!("../../../shaders/gen/gles3/pictur
 pub const METAL_SOURCE: &str = include_str!("../../../shaders/gen/metal/picture_tools.metal");
 /// WebGL 1 fragment shader.
 pub const WEBGL1_FRAGMENT: &str = include_str!("../../../shaders/gen/webgl1/picture_tools.frag");
+/// The WebGL 1 shader's uniform binder: an ES module (its types beside it).
+pub const WEBGL1_BINDER_JS: &str = include_str!("../../../shaders/gen/webgl1/picture_tools.js");
+/// The scopes' graticule on a 2D canvas: an ES module (its types beside it).
+pub const GRATICULE_JS: &str = include_str!("../../../web/graticule.js");
 /// The uniforms' names, types, units and order.
 pub const UNIFORMS_JSON: &str = include_str!("../../../shaders/uniforms.json");
 

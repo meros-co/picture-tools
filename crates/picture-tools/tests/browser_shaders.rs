@@ -1,14 +1,16 @@
 //! The WebGL 1 and GLES 3 shaders (GLES 3 as WebGL 2, the same GLSL ES
 //! 3.00) run in headless Chromium against `apply_cpu`, and the WebGL 1
 //! shader with a production controller's presets against that controller's
-//! own shader. Needs a Chromium-based browser: `PICTURE_TOOLS_BROWSER`, or
+//! own shader. The web modules run there too: the WebGL 1 binder on every
+//! case, and the scopes' graticule against the controller's own. Needs a Chromium-based browser: `PICTURE_TOOLS_BROWSER`, or
 //! Chrome, Edge or Chromium where they normally install; skipped without one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use meros_picture_tools::codegen::{b64, cases};
-use meros_picture_tools::shaders::{GLES3_FRAGMENT, WEBGL1_FRAGMENT};
+use meros_picture_tools::codegen::{b64, cases, packing_edges};
+use meros_picture_tools::scopes;
+use meros_picture_tools::shaders::{GLES3_FRAGMENT, GRATICULE_JS, WEBGL1_BINDER_JS, WEBGL1_FRAGMENT};
 use meros_picture_tools::tools::*;
 
 const W: u32 = 96;
@@ -242,12 +244,27 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
             { "name": "false color", "mode": 2, "zebra": 95.0, "time": 0.0, "case": index("false color, controller") },
         ],
     });
-    let dir = std::env::temp_dir().join(format!("picture-tools-browser-{}", std::process::id()));
+    let results = run(&browser, "shaders", HARNESS, &data);
+    let mut failed = Vec::new();
+    for r in &results {
+        eprintln!("{r}");
+        if r.get("error").is_some() || r["over"].as_u64().unwrap_or(1) > 0 {
+            failed.push(r["name"].to_string());
+        }
+    }
+    assert!(failed.is_empty(), "beyond ±2 code values or failing: {failed:?}");
+    assert_eq!(results.len(), all.len() * 2 + 1 + 2);
+}
+
+/// Runs `harness` with `data` in the browser: the results it leaves in the
+/// page.
+fn run(browser: &Path, name: &str, harness: &str, data: &serde_json::Value) -> Vec<serde_json::Value> {
+    let dir = std::env::temp_dir().join(format!("picture-tools-browser-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let page = dir.join("harness.html");
-    std::fs::write(&page, HARNESS.replace("DATA", &data.to_string())).unwrap();
+    std::fs::write(&page, harness.replace("DATA", &data.to_string())).unwrap();
     let url = format!("file:///{}", page.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
-    let mut command = Command::new(&browser);
+    let mut command = Command::new(browser);
     // Ubuntu 23.10 and later (GitHub's runners among them) block the
     // unprivileged user namespaces Chrome's sandbox needs; the page is our
     // own, so it runs without one there.
@@ -276,14 +293,190 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
         .nth(1)
         .and_then(|s| s.split("MPT-RESULT-END").next())
         .unwrap_or_else(|| panic!("no results from the browser: {dom} {}", String::from_utf8_lossy(&out.stderr)));
-    let results: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
-    let mut failed = Vec::new();
-    for r in &results {
-        eprintln!("{r}");
-        if r.get("error").is_some() || r["over"].as_u64().unwrap_or(1) > 0 {
-            failed.push(r["name"].to_string());
+    serde_json::from_str(json).unwrap()
+}
+
+/// `render` and `compare` from [`HARNESS`], for the modules' page.
+fn harness_helpers() -> String {
+    let part = |from: &str, to: &str| &HARNESS[HARNESS.find(from).unwrap()..HARNESS.find(to).unwrap()];
+    format!("{}{}", part("function bytes(", "function ours("), part("function compare(", "const results"))
+}
+
+/// The controller's own graticule as it was, verbatim: `drawGraticule` must
+/// draw the same pixels.
+const CONTROLLER_GRATICULE: &str = r#"
+function cbcr(r, g, b) {
+  const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return [128 + ((b - y) * 255) / 1.8556, 128 - ((r - y) * 255) / 1.5748];
+}
+const TARGETS = [['R', [0.75, 0, 0]], ['Mg', [0.75, 0, 0.75]], ['B', [0, 0, 0.75]], ['Cy', [0, 0.75, 0.75]], ['G', [0, 0.75, 0]], ['Yl', [0.75, 0.75, 0]]];
+function controllerGraticule(ctx, kind, box) {
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 1;
+  ctx.font = '10px system-ui, sans-serif';
+  if (kind === 'waveform' || kind === 'parade') {
+    for (let level = 0; level <= 100; level += 10) {
+      const y = Math.round(box.y + (1 - level / 100) * box.h) + 0.5;
+      ctx.globalAlpha = level % 50 === 0 ? 1 : 0.5;
+      ctx.beginPath(); ctx.moveTo(box.x, y); ctx.lineTo(box.x + box.w, y); ctx.stroke();
+      if (level % 50 === 0) ctx.fillText(String(level), box.x + 3, Math.min(box.y + box.h - 2, Math.max(box.y + 10, y - 2)));
+    }
+    ctx.globalAlpha = 1;
+    if (kind === 'parade') {
+      for (const f of [1 / 3, 2 / 3]) {
+        const x = Math.round(box.x + f * box.w) + 0.5;
+        ctx.beginPath(); ctx.moveTo(x, box.y); ctx.lineTo(x, box.y + box.h); ctx.stroke();
+      }
+    }
+  } else if (kind === 'vectorscope') {
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h / 2;
+    const scale = box.w / 256;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 128 * scale * 0.95, 0, Math.PI * 2);
+    ctx.moveTo(box.x, cy); ctx.lineTo(box.x + box.w, cy);
+    ctx.moveTo(cx, box.y); ctx.lineTo(cx, box.y + box.h);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,200,150,0.35)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    const a = (123 * Math.PI) / 180;
+    ctx.lineTo(cx + Math.cos(a) * 128 * scale, cy - Math.sin(a) * 128 * scale);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    for (const [label, [r, g, b]] of TARGETS) {
+      const [x, y] = cbcr(r, g, b);
+      const px = box.x + x * scale;
+      const py = box.y + y * scale;
+      ctx.strokeRect(px - 4, py - 4, 8, 8);
+      ctx.fillText(label, px + 6, py + 3);
+    }
+  } else {
+    for (const f of [0.25, 0.5, 0.75]) {
+      const x = Math.round(box.x + f * box.w) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, box.y); ctx.lineTo(x, box.y + box.h); ctx.stroke();
+    }
+  }
+}
+"#;
+
+const MODULES_HARNESS: &str = r#"<!doctype html><meta charset="utf-8"><body><script>
+const D = DATA;
+HELPERS
+GRATICULE
+const load = (source) => import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
+const results = [];
+const attempt = (name, f) => { try { results.push({ name, ...f() }); } catch (e) { results.push({ name, error: String(e) }); } };
+const exact = (a, b) => { let over = 0; for (let i = 0; i < b.length; i++) if (a[i] !== b[i]) over++; return over; };
+(async () => {
+  const { createBinder, UNIFORMS } = await load(D.binder);
+  const { drawGraticule, vectorscopeCell } = await load(D.graticule);
+  // Any vertex shader that covers the viewport: this is the controller's.
+  const vs = 'attribute vec2 corner; void main() { gl_Position = vec4(corner, 0.0, 1.0); }';
+  for (const k of D.cases) attempt('binder: ' + k.name, () => {
+    let wrong = 0;
+    const out = render('webgl', vs, D.webgl1, (gl, p, tex) => {
+      tex(0, D.w, D.h, bytes(D.image), false);
+      if (k.lut) tex(1, k.lut.w, k.lut.h, bytes(k.lut.px), true);
+      const binder = createBinder(gl, p, { lut: k.lut ? 1 : undefined });
+      // As a page draws: the look's values, then what changes per frame.
+      binder.set({ ...k.values, u_size: [0, 0], u_time: [0], u_zebra_level: [9, 9], not_a_uniform: [1] });
+      binder.set({ u_size: k.values.u_size, u_time: k.values.u_time, u_zebra_level: k.values.u_zebra_level });
+      for (const [name, want] of Object.entries(k.values)) {
+        const type = UNIFORMS[name];
+        const per = type === 'vec3' ? 3 : type === 'vec2' ? 2 : 1;
+        const count = want.length / per;
+        for (let i = 0; i < count; i++) {
+          const have = gl.getUniform(p, gl.getUniformLocation(p, count > 1 ? name + '[' + i + ']' : name));
+          const values = per === 1 ? [have] : [...have];
+          values.forEach((v, c) => { if (v !== Math.fround(want[i * per + c])) wrong++; });
+        }
+      }
+    });
+    return { over: wrong + (k.expected ? compare(out, bytes(k.expected)).over : 0) };
+  });
+  for (const kind of ['waveform', 'parade', 'vectorscope', 'histogram'])
+    for (const [dpr, w, h] of [[1, 320, 180], [2, 401.5, 233]]) attempt('graticule: ' + kind + ' at ' + dpr, () => {
+      const side = Math.min(w, h);
+      const box = kind === 'vectorscope' ? { x: (w - side) / 2, y: (h - side) / 2, w: side, h: side } : { x: 0, y: 0, w, h };
+      const draw = (f) => {
+        const c = document.createElement('canvas'); c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+        const ctx = c.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        f(ctx, kind, box);
+        return ctx;
+      };
+      const ours = draw(drawGraticule), theirs = draw(controllerGraticule);
+      const px = (ctx) => ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
+      const drawn = px(theirs).some((v) => v > 0);
+      return { over: exact(px(ours), px(theirs)) + (drawn && ours.globalAlpha === 1 && ours.lineWidth === 1 && ours.strokeStyle === '#000000' ? 0 : 1) };
+    });
+  for (const g of D.graticules) attempt('targets: ' + g.luma + ' ' + g.gain, () => {
+    // The module marks 0.75, the crate the 8-bit 191: 0.13% apart.
+    let over = 0;
+    for (const t of g.targets) {
+      const [x, y] = vectorscopeCell(t.rgb, g.luma, g.gain);
+      if (Math.abs(x - (128 + t.cb * 256)) > 0.2 || Math.abs(y - (128 - t.cr * 256)) > 0.2) over++;
+    }
+    return { over };
+  });
+  document.body.textContent = 'MPT-RESULT-BEGIN' + JSON.stringify(results) + 'MPT-RESULT-END';
+})().catch((e) => { document.body.textContent = 'MPT-RESULT-BEGIN' + JSON.stringify([{ name: 'page', error: String(e) }]) + 'MPT-RESULT-END'; });
+</script>"#;
+
+/// The binder sets exactly the floats `uniforms_for` packs, given by name
+/// as a page gets them; the graticule draws the controller's pixels, and
+/// each luma's targets are the crate's.
+#[test]
+fn the_web_modules_bind_and_draw_as_the_controller_does() {
+    let Some(browser) = browser() else {
+        eprintln!("no Chromium-based browser; skipped (set PICTURE_TOOLS_BROWSER)");
+        return;
+    };
+    let image = picture();
+    let values = |p: &PictureToolsParams, lut_size, time_s| -> serde_json::Map<String, serde_json::Value> {
+        uniforms_for(p, [W as f32, H as f32], lut_size, time_s).into_iter().map(|u| (u.name.to_string(), serde_json::json!(u.value))).collect()
+    };
+    let mut all: Vec<serde_json::Value> = cases()
+        .iter()
+        .map(|k| {
+            let mut expected = image.clone();
+            apply_cpu(&k.params, k.lut.as_ref(), &mut expected, W, H, k.time_s);
+            let lut = k.lut.as_ref().map(|l| {
+                let (w, h, px) = l.atlas_rgba8();
+                serde_json::json!({ "w": w, "h": h, "px": b64(&px) })
+            });
+            let values = values(&k.params, k.lut.as_ref().map_or(33, |l| l.size), k.time_s);
+            serde_json::json!({ "name": k.name, "values": values, "lut": lut, "expected": b64(&expected) })
+        })
+        .collect();
+    all.extend(packing_edges().iter().map(|(name, p, lut_size, time_s)| serde_json::json!({ "name": name, "values": values(p, *lut_size, *time_s) })));
+    let mut graticules = Vec::new();
+    for (name, luma) in [("bt709", LumaWeights::Bt709), ("bt601", LumaWeights::Bt601), ("bt2020", LumaWeights::Bt2020)] {
+        for gain in [1.0, 1.25] {
+            let targets: Vec<serde_json::Value> = scopes::graticule(luma, gain)
+                .targets
+                .iter()
+                .zip(scopes::BARS_75)
+                .map(|(t, (_, rgb))| serde_json::json!({ "rgb": rgb.map(|v| if v > 0.0 { 0.75 } else { 0.0 }), "cb": t.cb, "cr": t.cr }))
+                .collect();
+            graticules.push(serde_json::json!({ "luma": name, "gain": gain, "targets": targets }));
         }
     }
-    assert!(failed.is_empty(), "beyond ±2 code values or failing: {failed:?}");
-    assert_eq!(results.len(), all.len() * 2 + 1 + 2);
+    let want = all.len() + 8 + graticules.len();
+    let data = serde_json::json!({
+        "w": W,
+        "h": H,
+        "image": b64(&image),
+        "webgl1": WEBGL1_FRAGMENT,
+        "binder": WEBGL1_BINDER_JS,
+        "graticule": GRATICULE_JS,
+        "cases": all,
+        "graticules": graticules,
+    });
+    let harness = MODULES_HARNESS.replace("HELPERS", &harness_helpers()).replace("GRATICULE", CONTROLLER_GRATICULE);
+    let results = run(&browser, "modules", &harness, &data);
+    let failed: Vec<&serde_json::Value> = results.iter().filter(|r| r.get("error").is_some() || r["over"] != 0).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert_eq!(results.len(), want);
 }

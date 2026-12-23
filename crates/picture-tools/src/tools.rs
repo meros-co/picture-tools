@@ -245,8 +245,8 @@ const fn def(name: &'static str, kind: UniformKind, count: usize, unit: &'static
 
 use UniformKind::{Float, Sampler2D, Vec2, Vec3};
 
-/// Every uniform, in the order the shaders declare them and [`uniforms`]
-/// returns them. The generated shaders and `shaders/uniforms.json` come
+/// Every uniform, in the order the shaders declare them and
+/// [`uniforms_for`] returns them. The generated shaders and `shaders/uniforms.json` come
 /// from this table. `u_size` comes first and `u_input` is the first
 /// sampler, as a Flutter image-filter shader needs.
 pub const UNIFORMS: &[UniformDef] = &[
@@ -335,11 +335,12 @@ pub fn uniforms_for(p: &PictureToolsParams, size: [f32; 2], lut_size: u32, time_
 
 /// [`uniforms_for`] with the size left at 0×0 (an image filter sets it)
 /// and a 33³ LUT.
+#[deprecated(note = "gives a 0×0 size and a 33³ LUT whatever the picture's: use uniforms_for")]
 pub fn uniforms(p: &PictureToolsParams, time_s: f32) -> Vec<Uniform> {
     uniforms_for(p, [0.0, 0.0], 33, time_s)
 }
 
-/// The number of floats [`uniforms`] gives, flattened.
+/// The number of floats [`uniforms_for`] gives, flattened.
 pub fn uniform_float_count() -> usize {
     UNIFORMS.iter().map(|d| d.kind.floats() * d.count).sum()
 }
@@ -492,6 +493,7 @@ fn shade_row(
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // `uniforms` is tested as long as it's here.
 mod tests {
     use super::*;
 

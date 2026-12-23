@@ -1,0 +1,25 @@
+{
+  "name": "@meros-co/picture-tools",
+  "version": "0.1.0",
+  "description": "The picture tools' WebGL 1 shader binder and scope graticule for web pages",
+  "license": "MIT",
+  "repository": "github:meros-co/picture-tools",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./webgl1": {
+      "types": "./shaders/gen/webgl1/picture_tools.d.ts",
+      "default": "./shaders/gen/webgl1/picture_tools.js"
+    },
+    "./graticule": {
+      "types": "./web/graticule.d.ts",
+      "default": "./web/graticule.js"
+    }
+  },
+  "files": [
+    "shaders/gen/webgl1",
+    "web/graticule.js",
+    "web/graticule.d.ts"
+  ]
+}

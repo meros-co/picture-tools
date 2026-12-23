@@ -1,0 +1,42 @@
+// Binds the WebGL 1 shader's uniforms (picture_tools.frag) by name, from the
+// values the Rust crate packs (`uniforms_for`), however they reach the page:
+// a map of uniform name to its floats.
+//
+// The page keeps everything else: its vertex shader (any that covers a
+// viewport of u_size), its textures (the picture uploaded top row first, no
+// UNPACK_FLIP_Y) and all other GL state. The program must be in use when a
+// binder is made and when it sets values.
+
+/** Every uniform with its type, in the order the crate packs them. */
+export const UNIFORMS = Object.freeze({
+@UNIFORMS@});
+
+/**
+ * A binder for `program`, with the picture on texture unit `picture` and,
+ * when given, the LUT atlas on unit `lut`.
+ */
+export function createBinder(gl, program, { picture = 0, lut } = {}) {
+  const at = new Map();
+  for (const name of Object.keys(UNIFORMS)) {
+    const location = gl.getUniformLocation(program, name);
+    if (location !== null) at.set(name, location);
+  }
+  gl.uniform1i(at.get('u_input') ?? null, picture);
+  if (lut !== undefined) gl.uniform1i(at.get('u_lut_tex') ?? null, lut);
+  return {
+    /**
+     * Sets the uniforms `values` names and leaves the rest as they are: a
+     * look's whole map once, then only what changes as it draws (u_size,
+     * u_time, u_zebra_level).
+     */
+    set(values) {
+      for (const [name, floats] of Object.entries(values)) {
+        const location = at.get(name);
+        if (location === undefined) continue;
+        if (UNIFORMS[name] === 'float') gl.uniform1fv(location, floats);
+        else if (UNIFORMS[name] === 'vec2') gl.uniform2fv(location, floats);
+        else if (UNIFORMS[name] === 'vec3') gl.uniform3fv(location, floats);
+      }
+    },
+  };
+}
