@@ -4,7 +4,7 @@
 //! gcc or clang on the path); skipped without one.
 #![cfg(not(target_os = "android"))]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PROGRAM: &str = r#"
@@ -62,22 +62,40 @@ fn compiler() -> Option<String> {
     given.into_iter().chain(["cc", "gcc", "clang"].map(String::from)).find(|cc| Command::new(cc).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
+/// The crate's shared library, where cargo says it is.
+fn shared_library() -> PathBuf {
+    let built = Command::new(env!("CARGO"))
+        .args(["build", "--locked", "--offline", "--quiet", "--lib", "--features", "capi", "--message-format", "json", "--manifest-path"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join("c-link"))
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    String::from_utf8_lossy(&built.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["target"]["name"] == "meros_picture_tools")
+        .filter_map(|m| m["filenames"].as_array().cloned())
+        .flatten()
+        .filter_map(|f| f.as_str().map(PathBuf::from))
+        .find(|f| f.extension().is_some_and(|e| e == std::env::consts::DLL_EXTENSION))
+        .expect("cargo builds the shared library")
+}
+
 #[test]
 fn a_c_program_links_and_runs() {
     let Some(cc) = compiler() else {
         eprintln!("no C compiler; skipped (set CC)");
         return;
     };
-    // target/<profile>/deps/this_test: the shared library is beside it.
-    let exe = std::env::current_exe().unwrap();
-    let deps = exe.parent().unwrap();
-    let name = format!("{}meros_picture_tools{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-    let library = [deps.join(&name), deps.parent().unwrap().join(&name)].into_iter().find(|p| p.exists()).expect("the crate's shared library");
+    let library = shared_library();
+    let name = library.file_name().unwrap();
     let dir = std::env::temp_dir().join(format!("picture-tools-c-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("main.c"), PROGRAM).unwrap();
     // Beside the program, where Windows looks for it.
-    std::fs::copy(&library, dir.join(&name)).unwrap();
+    std::fs::copy(&library, dir.join(name)).unwrap();
     let program = dir.join(format!("c_link{}", std::env::consts::EXE_SUFFIX));
     let mut build = Command::new(cc);
     build
@@ -86,7 +104,7 @@ fn a_c_program_links_and_runs() {
         .arg("-o")
         .arg(&program)
         .arg(dir.join("main.c"))
-        .arg(dir.join(&name));
+        .arg(dir.join(name));
     if !cfg!(windows) {
         build.arg("-lm");
     }
