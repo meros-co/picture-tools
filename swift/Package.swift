@@ -26,7 +26,8 @@ let package = Package(
         .testTarget(
             name: "MerosPictureToolsTests",
             dependencies: ["MerosPictureTools"],
-            path: "Tests/MerosPictureToolsTests"
+            path: "Tests/MerosPictureToolsTests",
+            resources: [.copy("Resources/shader_cases.json")]
         ),
     ]
 )

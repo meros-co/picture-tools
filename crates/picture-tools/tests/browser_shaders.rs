@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use meros_picture_tools::lut::Lut3d;
+use meros_picture_tools::codegen::{b64, cases};
 use meros_picture_tools::shaders::{GLES3_FRAGMENT, WEBGL1_FRAGMENT};
 use meros_picture_tools::tools::*;
 
@@ -50,101 +50,6 @@ fn picture() -> Vec<u8> {
         }
     }
     px
-}
-
-fn b64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-struct Case {
-    name: &'static str,
-    params: PictureToolsParams,
-    lut: Option<Lut3d>,
-    time: f32,
-}
-
-fn cases() -> Vec<Case> {
-    let base = PictureToolsParams::default();
-    let fc = |bands: &[FalseColorBand], outside| PictureToolsParams {
-        false_color: Some(FalseColor { bands: bands.to_vec(), outside }),
-        ..Default::default()
-    };
-    let cross = Lut3d {
-        data: Lut3d::identity(9)
-            .data
-            .iter()
-            .map(|c| [0.8 * c[0] + 0.2 * c[1], 0.1 * c[0] + 0.8 * c[1] + 0.1 * c[2], (0.3 * c[2] + 0.7 * c[0] * c[2]).powf(0.8)])
-            // On 8-bit steps, as the atlas holds them: otherwise half a code
-            // of rounding moves a pixel across a false-color band edge.
-            .map(|c: [f32; 3]| c.map(|v| (v * 255.0).round() / 255.0))
-            .collect(),
-        ..Lut3d::identity(9)
-    };
-    vec![
-        Case { name: "plain", params: base.clone(), lut: None, time: 0.0 },
-        Case { name: "false color, controller", params: fc(FALSE_COLOR_CONTROLLER, FalseColorOutside::Grayscale), lut: None, time: 0.0 },
-        Case { name: "false color, camera", params: fc(FALSE_COLOR_CAMERA, FalseColorOutside::Picture), lut: None, time: 0.0 },
-        Case {
-            name: "two still zebras",
-            params: PictureToolsParams {
-                zebras: vec![Zebra { level: 0.9, band: None }, Zebra { level: 0.5, band: Some(0.025) }],
-                ..Default::default()
-            },
-            lut: None,
-            time: 0.0,
-        },
-        Case {
-            name: "animated zebra",
-            params: PictureToolsParams {
-                zebras: vec![Zebra { level: 0.95, band: None }],
-                zebra_style: ZebraStyle::Animated { stripe_px: 8.0, speed_px_per_s: 40.0 },
-                ..Default::default()
-            },
-            lut: None,
-            time: 1.25,
-        },
-        Case {
-            name: "peaking",
-            params: PictureToolsParams { peaking: Some(Peaking { threshold: 0.15, color: [1.0, 0.0, 0.0] }), ..Default::default() },
-            lut: None,
-            time: 0.0,
-        },
-        Case { name: "LUT", params: PictureToolsParams { lut: true, ..Default::default() }, lut: Some(cross.clone()), time: 0.0 },
-        Case {
-            name: "LUT, false color and peaking",
-            params: PictureToolsParams {
-                lut: true,
-                peaking: Some(Peaking { threshold: 0.2, color: [0.1, 1.0, 0.1] }),
-                ..fc(FALSE_COLOR_CAMERA, FalseColorOutside::Grayscale)
-            },
-            lut: Some(cross),
-            time: 0.0,
-        },
-        Case {
-            name: "limited range, BT.601",
-            params: PictureToolsParams {
-                range: Range::Limited,
-                luma: LumaWeights::Bt601,
-                zebras: vec![Zebra { level: 0.98, band: None }],
-                ..Default::default()
-            },
-            lut: None,
-            time: 0.0,
-        },
-    ]
 }
 
 /// The production controller's WebGL shader as it was, for comparison.
@@ -250,12 +155,34 @@ for (const k of D.cases) {
     catch (e) { results.push({ name: k.name + ' (' + dialect + ')', error: String(e) }); }
   }
 }
+// A camera's external texture: WebGL has no samplerExternalOES, so the
+// branch compiles and draws here with the sampler named as a plain one.
+for (const [name, source] of [['external input', D.gles3_external]]) {
+  try {
+    const plain = D.gles3; D.gles3 = source;
+    const k = D.cases[0];
+    results.push({ name, ...compare(ours('gles3', k), bytes(k.expected)) });
+    D.gles3 = plain;
+  } catch (e) { results.push({ name, error: String(e) }); }
+}
 for (const c of D.controller) {
   try { results.push({ name: 'controller: ' + c.name, ...compare(controller(c.mode, c.zebra, c.time), ours('webgl1', D.cases[c.case])) }); }
   catch (e) { results.push({ name: 'controller: ' + c.name, error: String(e) }); }
 }
 document.body.textContent = 'MPT-RESULT-BEGIN' + JSON.stringify(results) + 'MPT-RESULT-END';
 </script>"#;
+
+/// The GLES 3 shader with `MPT_EXTERNAL_INPUT` defined where an app puts
+/// it, on the line after `#version`, and the external sampler standing in
+/// as a plain one (the browser has no external textures).
+fn external_input() -> String {
+    let (version, rest) = GLES3_FRAGMENT.split_once('\n').unwrap();
+    assert!(version.starts_with("#version 300 es"));
+    assert!(rest.contains("#extension GL_OES_EGL_image_external_essl3 : require"));
+    assert!(rest.contains("uniform samplerExternalOES u_input;"));
+    let rest = rest.replace("#extension GL_OES_EGL_image_external_essl3 : require", "#define samplerExternalOES sampler2D");
+    format!("{version}\n#define MPT_EXTERNAL_INPUT\n{rest}")
+}
 
 #[test]
 fn shaders_match_the_cpu_reference_and_the_controller() {
@@ -280,12 +207,13 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
         })
         .collect();
     let all = cases();
+    let index = |name: &str| all.iter().position(|k| k.name == name).unwrap();
     let case_json: Vec<serde_json::Value> = all
         .iter()
         .map(|k| {
             let mut expected = image.clone();
-            apply_cpu(&k.params, k.lut.as_ref(), &mut expected, W, H, k.time);
-            let floats: Vec<f32> = uniforms_for(&k.params, [W as f32, H as f32], k.lut.as_ref().map_or(33, |l| l.size), k.time)
+            apply_cpu(&k.params, k.lut.as_ref(), &mut expected, W, H, k.time_s);
+            let floats: Vec<f32> = uniforms_for(&k.params, [W as f32, H as f32], k.lut.as_ref().map_or(33, |l| l.size), k.time_s)
                 .into_iter()
                 .flat_map(|u| u.value)
                 .collect();
@@ -302,6 +230,7 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
         "image": b64(&image),
         "webgl1": WEBGL1_FRAGMENT,
         "gles3": GLES3_FRAGMENT,
+        "gles3_external": external_input(),
         "uniforms": uniforms,
         "cases": case_json,
         "controller_vs": CONTROLLER_VERTEX,
@@ -309,8 +238,8 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
         // Its zebra (mode 1, at 95%) and false color (mode 2) against ours
         // with its presets.
         "controller": [
-            { "name": "zebra", "mode": 1, "zebra": 95.0, "time": 1.25, "case": 4 },
-            { "name": "false color", "mode": 2, "zebra": 95.0, "time": 0.0, "case": 1 },
+            { "name": "zebra", "mode": 1, "zebra": 95.0, "time": 1.25, "case": index("animated zebra") },
+            { "name": "false color", "mode": 2, "zebra": 95.0, "time": 0.0, "case": index("false color, controller") },
         ],
     });
     let dir = std::env::temp_dir().join(format!("picture-tools-browser-{}", std::process::id()));
@@ -356,5 +285,5 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
         }
     }
     assert!(failed.is_empty(), "beyond ±2 code values or failing: {failed:?}");
-    assert_eq!(results.len(), all.len() * 2 + 2);
+    assert_eq!(results.len(), all.len() * 2 + 1 + 2);
 }

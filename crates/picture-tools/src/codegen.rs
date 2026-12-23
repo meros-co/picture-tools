@@ -32,6 +32,7 @@ pub fn files() -> Vec<(&'static str, String)> {
 fn files_raw() -> Vec<(&'static str, String)> {
     let flutter = generate(Dialect::Flutter);
     let metal = generate(Dialect::Metal);
+    let shader_cases = shader_cases_json();
     vec![
         ("shaders/gen/flutter/picture_tools.frag", flutter.clone()),
         ("shaders/gen/gles3/picture_tools.frag", generate(Dialect::Gles3)),
@@ -45,11 +46,14 @@ fn files_raw() -> Vec<(&'static str, String)> {
         // Test vectors for the Flutter package: its uniform packing and its
         // shader against the CPU reference.
         ("flutter/test/fixtures/uniform_vectors.json", uniform_vectors_json()),
-        ("flutter/test/fixtures/shader_cases.json", shader_cases_json()),
+        ("flutter/test/fixtures/shader_cases.json", shader_cases.clone()),
+        // And for the Swift package, whose tests run where Metal does.
+        ("swift/Tests/MerosPictureToolsTests/Resources/shader_cases.json", shader_cases),
     ]
 }
 
-fn b64(data: &[u8]) -> String {
+/// Base64, for pixels in the fixtures.
+pub fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
@@ -65,47 +69,150 @@ fn b64(data: &[u8]) -> String {
 use crate::lut::Lut3d;
 use crate::tools::*;
 
-/// Parameter sets covering every uniform.
-fn sample_params() -> Vec<(&'static str, PictureToolsParams, u32, f32)> {
+/// One look every dialect's test draws, against [`apply_cpu`].
+pub struct Case {
+    pub name: &'static str,
+    pub params: PictureToolsParams,
+    /// The LUT to load, when the parameters apply one.
+    pub lut: Option<Lut3d>,
+    pub time_s: f32,
+}
+
+/// The case set the browser, Flutter and Metal tests share: every tool on
+/// its own, the presets, and the tools together.
+pub fn cases() -> Vec<Case> {
+    let base = PictureToolsParams::default;
+    let fc = |bands: &[FalseColorBand], outside| PictureToolsParams {
+        false_color: Some(FalseColor { bands: bands.to_vec(), outside }),
+        ..Default::default()
+    };
+    let still = |level, band| Zebra { level, band };
+    // On 8-bit steps, as the atlas holds them: otherwise half a code of
+    // rounding moves a pixel across a false-color band edge.
+    let eight_bit = |mut lut: Lut3d| {
+        for v in &mut lut.data {
+            *v = v.map(|c| (c * 255.0).round() / 255.0);
+        }
+        lut
+    };
+    let curve = eight_bit(Lut3d::per_channel(17, |x| x.powf(0.8)));
+    let mut cross = Lut3d::identity(9);
+    for c in &mut cross.data {
+        *c = [0.8 * c[0] + 0.2 * c[1], 0.1 * c[0] + 0.8 * c[1] + 0.1 * c[2], (0.3 * c[2] + 0.7 * c[0] * c[2]).powf(0.8)];
+    }
+    let cross = eight_bit(cross);
+    let case = |name, params: PictureToolsParams, lut: Option<&Lut3d>, time_s| Case { name, params, lut: lut.cloned(), time_s };
     vec![
-        ("defaults", PictureToolsParams::default(), 33, 0.0),
-        (
+        case("defaults", base(), None, 0.0),
+        case(
             "controller",
             PictureToolsParams {
-                false_color: Some(FalseColor { bands: FALSE_COLOR_CONTROLLER.to_vec(), outside: FalseColorOutside::Grayscale }),
-                zebras: vec![Zebra { level: 0.95, band: None }],
+                zebras: vec![still(0.95, None)],
                 zebra_style: ZebraStyle::Animated { stripe_px: 8.0, speed_px_per_s: 40.0 },
-                ..Default::default()
+                ..fc(FALSE_COLOR_CONTROLLER, FalseColorOutside::Grayscale)
             },
-            33,
+            None,
             1.5,
         ),
-        (
+        case(
             "camera",
             PictureToolsParams {
                 lut: true,
-                false_color: Some(FalseColor { bands: FALSE_COLOR_CAMERA.to_vec(), outside: FalseColorOutside::Picture }),
-                zebras: vec![Zebra { level: 0.9, band: None }, Zebra { level: 0.5, band: Some(0.025) }],
+                zebras: vec![still(0.9, None), still(0.5, Some(0.025))],
                 peaking: Some(Peaking { threshold: 0.12, color: [1.0, 0.1, 0.1] }),
-                ..Default::default()
+                ..fc(FALSE_COLOR_CAMERA, FalseColorOutside::Picture)
             },
-            17,
+            Some(&curve),
             0.0,
         ),
-        (
-            "limited",
-            PictureToolsParams { range: Range::Limited, luma: LumaWeights::Bt2020, ..Default::default() },
-            33,
+        case("limited", PictureToolsParams { range: Range::Limited, luma: LumaWeights::Bt2020, ..base() }, None, 0.0),
+        case("plain", base(), None, 0.0),
+        case("false color, controller", fc(FALSE_COLOR_CONTROLLER, FalseColorOutside::Grayscale), None, 0.0),
+        case("false color, camera", fc(FALSE_COLOR_CAMERA, FalseColorOutside::Picture), None, 0.0),
+        case("two still zebras", PictureToolsParams { zebras: vec![still(0.9, None), still(0.5, Some(0.025))], ..base() }, None, 0.0),
+        case(
+            "animated zebra",
+            PictureToolsParams {
+                zebras: vec![still(0.95, None)],
+                zebra_style: ZebraStyle::Animated { stripe_px: 8.0, speed_px_per_s: 40.0 },
+                ..base()
+            },
+            None,
+            1.25,
+        ),
+        case("peaking", PictureToolsParams { peaking: Some(Peaking { threshold: 0.15, color: [1.0, 0.0, 0.0] }), ..base() }, None, 0.0),
+        case("LUT", PictureToolsParams { lut: true, ..base() }, Some(&cross), 0.0),
+        case(
+            "LUT, false color and peaking",
+            PictureToolsParams {
+                lut: true,
+                peaking: Some(Peaking { threshold: 0.2, color: [0.1, 1.0, 0.1] }),
+                ..fc(FALSE_COLOR_CAMERA, FalseColorOutside::Grayscale)
+            },
+            Some(&cross),
+            0.0,
+        ),
+        case(
+            "limited range, BT.601",
+            PictureToolsParams { range: Range::Limited, luma: LumaWeights::Bt601, zebras: vec![still(0.98, None)], ..base() },
+            None,
+            0.0,
+        ),
+        case(
+            "every tool together",
+            PictureToolsParams {
+                lut: true,
+                zebras: vec![still(0.95, None), still(0.70, Some(0.025))],
+                zebra_style: ZebraStyle::Static { stripe_px: 8.0 },
+                peaking: Some(Peaking { threshold: 0.12, color: [1.0, 0.1, 0.1] }),
+                ..fc(FALSE_COLOR_CAMERA, FalseColorOutside::Grayscale)
+            },
+            Some(&cross),
             0.0,
         ),
     ]
+}
+
+/// Values at and past what the packing clamps, which no picture shows:
+/// (name, parameters, LUT size, time).
+pub fn packing_edges() -> Vec<(&'static str, PictureToolsParams, u32, f32)> {
+    let base = PictureToolsParams::default;
+    let mut bands = FALSE_COLOR_CONTROLLER.to_vec();
+    bands.extend_from_slice(&FALSE_COLOR_CAMERA[..3]);
+    let zebra = |level| Zebra { level, band: None };
+    vec![
+        ("stripes 0 px wide", PictureToolsParams { zebra_style: ZebraStyle::Static { stripe_px: 0.0 }, ..base() }, 33, 0.0),
+        ("peaking below 0", PictureToolsParams { peaking: Some(Peaking { threshold: -0.5, color: [0.0, 1.0, 0.0] }), ..base() }, 33, 0.0),
+        (
+            "one band too many",
+            PictureToolsParams { false_color: Some(FalseColor { bands, outside: FalseColorOutside::Picture }), ..base() },
+            33,
+            0.0,
+        ),
+        ("one zebra too many", PictureToolsParams { zebras: vec![zebra(0.9), zebra(0.7), zebra(0.5)], ..base() }, 33, 0.0),
+        ("a LUT of size 1", PictureToolsParams { lut: true, ..base() }, 1, 0.0),
+    ]
+}
+
+/// [`cases`]' and [`packing_edges`]' parameters with the LUT size and time.
+fn sample_params() -> Vec<(&'static str, PictureToolsParams, u32, f32)> {
+    let mut all: Vec<_> = cases()
+        .into_iter()
+        .map(|c| (c.name, c.params, c.lut.map_or(33, |l| l.size), c.time_s))
+        .collect();
+    all.extend(packing_edges());
+    all
+}
+
+fn floats_of(p: &PictureToolsParams, size: [f32; 2], lut_size: u32, time_s: f32) -> Vec<f32> {
+    uniforms_for(p, size, lut_size, time_s).into_iter().flat_map(|u| u.value).collect()
 }
 
 fn uniform_vectors_json() -> String {
     let vectors: Vec<serde_json::Value> = sample_params()
         .into_iter()
         .map(|(name, p, lut_size, time)| {
-            let floats: Vec<f32> = uniforms_for(&p, [320.0, 180.0], lut_size, time).into_iter().flat_map(|u| u.value).collect();
+            let floats = floats_of(&p, [320.0, 180.0], lut_size, time);
             serde_json::json!({ "name": name, "params": p, "size": [320.0, 180.0], "lut_size": lut_size, "time": time, "floats": floats })
         })
         .collect();
@@ -135,23 +242,17 @@ fn case_picture(w: u32, h: u32) -> Vec<u8> {
 fn shader_cases_json() -> String {
     let (w, h) = (48u32, 32u32);
     let image = case_picture(w, h);
-    // On 8-bit steps, as the atlas holds them.
-    let mut lut = Lut3d::per_channel(17, |x| x.powf(0.8));
-    for v in &mut lut.data {
-        *v = v.map(|c| (c * 255.0).round() / 255.0);
-    }
-    let cases: Vec<serde_json::Value> = sample_params()
+    let cases: Vec<serde_json::Value> = cases()
         .into_iter()
-        .map(|(name, p, _, time)| {
-            let l = p.lut.then_some(&lut);
+        .map(|c| {
             let mut expected = image.clone();
-            apply_cpu(&p, l, &mut expected, w, h, time);
-            let floats: Vec<f32> = uniforms_for(&p, [w as f32, h as f32], l.map_or(33, |l| l.size), time).into_iter().flat_map(|u| u.value).collect();
-            let atlas = l.map(|l| {
+            apply_cpu(&c.params, c.lut.as_ref(), &mut expected, w, h, c.time_s);
+            let floats = floats_of(&c.params, [w as f32, h as f32], c.lut.as_ref().map_or(33, |l| l.size), c.time_s);
+            let atlas = c.lut.as_ref().map(|l| {
                 let (aw, ah, px) = l.atlas_rgba8();
                 serde_json::json!({ "w": aw, "h": ah, "px": b64(&px) })
             });
-            serde_json::json!({ "name": name, "floats": floats, "lut": atlas, "expected": b64(&expected) })
+            serde_json::json!({ "name": c.name, "params": c.params, "time": c.time_s, "floats": floats, "lut": atlas, "expected": b64(&expected) })
         })
         .collect();
     let mut s = serde_json::to_string(&serde_json::json!({ "w": w, "h": h, "image": b64(&image), "cases": cases })).unwrap();

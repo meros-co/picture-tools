@@ -67,4 +67,62 @@ final class MerosPictureToolsTests: XCTestCase {
         output.getBytes(&out, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
         XCTAssertEqual(Array(out[0..<4]), [100, 100, 100, 255])
     }
+
+    private struct Cases: Decodable {
+        struct Atlas: Decodable {
+            let w: Int
+            let h: Int
+            let px: Data
+        }
+        struct Case: Decodable {
+            let name: String
+            let params: PictureToolsParams
+            let time: Float
+            let floats: [Float]
+            let lut: Atlas?
+            let expected: Data
+        }
+        let w: Int
+        let h: Int
+        let image: Data
+        let cases: [Case]
+    }
+
+    /// The Metal shader against the Rust CPU reference (`apply_cpu`), on
+    /// the case set every dialect shares: within ±2 code values.
+    func testTheMetalShaderMatchesTheCPUReference() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("no Metal device")
+        }
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "shader_cases", withExtension: "json"))
+        let data = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: file))
+        let renderer = try PictureToolsRenderer(device: device, pixelFormat: .rgba8Unorm)
+        let (w, h) = (data.w, data.h)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = [.shaderRead, .renderTarget]
+        let input = try XCTUnwrap(device.makeTexture(descriptor: d))
+        input.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: [UInt8](data.image), bytesPerRow: w * 4)
+        XCTAssertFalse(data.cases.isEmpty)
+        for c in data.cases {
+            let lut = try c.lut.map { try PictureToolsLUT(device: device, atlas: [UInt8]($0.px), width: $0.w, height: $0.h) }
+            let floats = PictureToolsRenderer.uniforms(c.params, width: Float(w), height: Float(h), lutSize: lut?.size ?? 33, time: c.time)
+            XCTAssertEqual(floats, c.floats, c.name)
+            let output = try XCTUnwrap(device.makeTexture(descriptor: d))
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = output
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+            let encoder = try XCTUnwrap(buffer.makeRenderCommandEncoder(descriptor: pass))
+            renderer.encode(into: encoder, input: input, params: c.params, lut: lut, width: w, height: h, time: c.time)
+            encoder.endEncoding()
+            buffer.commit()
+            buffer.waitUntilCompleted()
+            var out = [UInt8](repeating: 0, count: w * h * 4)
+            output.getBytes(&out, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+            let want = [UInt8](c.expected)
+            let worst = out.indices.filter { $0 % 4 != 3 }.map { abs(Int(out[$0]) - Int(want[$0])) }.max() ?? 0
+            XCTAssertLessThanOrEqual(worst, 2, c.name)
+        }
+    }
 }
