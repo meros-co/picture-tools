@@ -30,3 +30,7 @@ serde_json = "1"
 [[test]]
 name = "browser_shaders"
 required-features = ["codegen"]
+
+[[test]]
+name = "c_link"
+required-features = ["capi"]

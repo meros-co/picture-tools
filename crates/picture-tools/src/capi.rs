@@ -91,6 +91,48 @@ pub unsafe extern "C" fn mpt_lut_atlas_rgba8(lut: *const MptLut, w: *mut u32, h:
     }
 }
 
+/// [`mpt_lut_atlas_rgba8`] as half floats (values outside 0–1 kept), for an
+/// RGBA16F texture: `w × h × 4` of them to `out` unless it is null.
+///
+/// # Safety
+/// `lut` is from [`mpt_lut_parse`]; `w` and `h` are valid; `out` is null
+/// or holds `w × h × 4` half floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpt_lut_atlas_rgba16f(lut: *const MptLut, w: *mut u32, h: *mut u32, out: *mut u16) {
+    if lut.is_null() || w.is_null() || h.is_null() {
+        return;
+    }
+    let (aw, ah, px) = unsafe { &*lut }.0.atlas_rgba16f();
+    unsafe {
+        *w = aw;
+        *h = ah;
+        if !out.is_null() {
+            std::ptr::copy_nonoverlapping(px.as_ptr(), out, px.len());
+        }
+    }
+}
+
+/// `count` RGB colors (three floats each, 0–1) from `rgb` through the LUT
+/// to `out`, trilinearly interpolated as the shaders sample it. `out` may
+/// be `rgb`.
+///
+/// # Safety
+/// `lut` is from [`mpt_lut_parse`]; `rgb` and `out` hold `count × 3`
+/// floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpt_lut_apply_rgb(lut: *const MptLut, rgb: *const f32, out: *mut f32, count: usize) {
+    if lut.is_null() || rgb.is_null() || out.is_null() {
+        return;
+    }
+    let lut = &unsafe { &*lut }.0;
+    for i in 0..count {
+        unsafe {
+            let c = lut.apply(rgb.add(i * 3).cast::<[f32; 3]>().read());
+            out.add(i * 3).cast::<[f32; 3]>().write(c);
+        }
+    }
+}
+
 /// Frees a LUT. Null is fine.
 ///
 /// # Safety
@@ -214,9 +256,46 @@ pub extern "C" fn mpt_shader_source(dialect: c_int) -> *const c_char {
     usize::try_from(dialect).ok().and_then(|i| s.get(i)).map_or(std::ptr::null(), |c| c.as_ptr())
 }
 
+/// The shaders' uniforms in the order [`mpt_uniforms`] writes them:
+/// `name:floats per element:array length`, separated by `;`, with samplers
+/// at 0 floats. NUL-terminated and static.
+#[unsafe(no_mangle)]
+pub extern "C" fn mpt_uniform_table() -> *const c_char {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<CString> = OnceLock::new();
+    TABLE.get_or_init(|| CString::new(crate::shaders::uniform_table()).unwrap()).as_ptr()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_and_the_float_atlas_through_the_abi() {
+        // Swaps red and blue, with values past 1.
+        let mut look = Lut3d::identity(2);
+        for v in &mut look.data {
+            *v = [v[2] * 1.5, v[1], v[0]];
+        }
+        let text = look.to_cube();
+        let lut = unsafe { mpt_lut_parse(c"look.cube".as_ptr(), text.as_ptr() as *const c_char, text.len(), std::ptr::null_mut()) };
+        let mut colors = [1.0f32, 0.5, 0.0, 0.25, 0.0, 1.0];
+        let from = colors;
+        unsafe { mpt_lut_apply_rgb(lut, from.as_ptr(), colors.as_mut_ptr(), 2) };
+        assert_eq!(colors, [0.0, 0.5, 1.0, 1.5, 0.0, 0.25]);
+        let mut in_place = from;
+        unsafe { mpt_lut_apply_rgb(lut, in_place.as_ptr(), in_place.as_mut_ptr(), 2) };
+        assert_eq!(in_place, colors);
+        let (mut w, mut h) = (0, 0);
+        unsafe { mpt_lut_atlas_rgba16f(lut, &mut w, &mut h, std::ptr::null_mut()) };
+        assert_eq!((w, h), (4, 2));
+        let mut half = vec![0u16; 32];
+        unsafe { mpt_lut_atlas_rgba16f(lut, &mut w, &mut h, half.as_mut_ptr()) };
+        assert_eq!((w, h, half), look.atlas_rgba16f());
+        unsafe { mpt_lut_free(lut) };
+        let table = unsafe { CStr::from_ptr(mpt_uniform_table()) };
+        assert_eq!(table.to_str().unwrap(), crate::shaders::uniform_table());
+    }
 
     #[test]
     fn a_lut_round_trips_through_the_abi() {

@@ -7,8 +7,13 @@
 pub const FLUTTER_FRAGMENT: &str = include_str!("../../../shaders/gen/flutter/picture_tools.frag");
 /// OpenGL ES 3.0 fragment shader.
 pub const GLES3_FRAGMENT: &str = include_str!("../../../shaders/gen/gles3/picture_tools.frag");
-/// Metal: `picture_tools_vertex` and `picture_tools_fragment`.
+/// Metal: [`METAL_VERTEX`] and [`METAL_FRAGMENT`].
 pub const METAL_SOURCE: &str = include_str!("../../../shaders/gen/metal/picture_tools.metal");
+/// The Metal functions: a full-screen triangle, and the tools with the
+/// floats of `uniforms_for` packed at buffer 0, the picture at texture 0
+/// and the LUT atlas (any texture without a LUT) at texture 1.
+pub const METAL_VERTEX: &str = "picture_tools_vertex";
+pub const METAL_FRAGMENT: &str = "picture_tools_fragment";
 /// WebGL 1 fragment shader.
 pub const WEBGL1_FRAGMENT: &str = include_str!("../../../shaders/gen/webgl1/picture_tools.frag");
 /// The WebGL 1 shader's uniform binder: an ES module (its types beside it).
@@ -18,9 +23,31 @@ pub const GRATICULE_JS: &str = include_str!("../../../web/graticule.js");
 /// The uniforms' names, types, units and order.
 pub const UNIFORMS_JSON: &str = include_str!("../../../shaders/uniforms.json");
 
+/// The plain uniforms as an app without a JSON parser binds them, in order:
+/// `name:floats per element:array length`, separated by `;`, with samplers
+/// at 0 floats.
+pub fn uniform_table() -> String {
+    let entry = |u: &crate::tools::UniformDef| format!("{}:{}:{}", u.name, u.kind.floats(), u.count);
+    crate::tools::UNIFORMS.iter().map(entry).collect::<Vec<_>>().join(";")
+}
+
 #[cfg(test)]
 mod tests {
     use crate::codegen::files;
+
+    #[test]
+    fn the_metal_functions_are_in_the_source() {
+        assert!(super::METAL_SOURCE.contains(&format!("vertex MptVertexOut {}(", super::METAL_VERTEX)));
+        assert!(super::METAL_SOURCE.contains(&format!("fragment float4 {}(", super::METAL_FRAGMENT)));
+    }
+
+    #[test]
+    fn the_uniform_table_counts_every_float() {
+        let table = super::uniform_table();
+        assert!(table.starts_with("u_size:2:1;u_time:1:1;") && table.ends_with(";u_input:0:1;u_lut_tex:0:1"), "{table}");
+        let floats: usize = table.split(';').map(|e| e.split(':').skip(1).map(|n| n.parse::<usize>().unwrap()).product::<usize>()).sum();
+        assert_eq!(floats, crate::tools::uniform_float_count());
+    }
 
     /// The committed generated files are what the generator makes now:
     /// run `cargo run -p picture-tools-gen` after changing the template or

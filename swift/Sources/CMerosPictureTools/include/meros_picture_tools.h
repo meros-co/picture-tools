@@ -53,6 +53,23 @@ uint32_t mpt_lut_size(const struct MptLut *lut);
 // or holds `w × h × 4` bytes.
 void mpt_lut_atlas_rgba8(const struct MptLut *lut, uint32_t *w, uint32_t *h, uint8_t *out);
 
+// [`mpt_lut_atlas_rgba8`] as half floats (values outside 0–1 kept), for an
+// RGBA16F texture: `w × h × 4` of them to `out` unless it is null.
+//
+// # Safety
+// `lut` is from [`mpt_lut_parse`]; `w` and `h` are valid; `out` is null
+// or holds `w × h × 4` half floats.
+void mpt_lut_atlas_rgba16f(const struct MptLut *lut, uint32_t *w, uint32_t *h, uint16_t *out);
+
+// `count` RGB colors (three floats each, 0–1) from `rgb` through the LUT
+// to `out`, trilinearly interpolated as the shaders sample it. `out` may
+// be `rgb`.
+//
+// # Safety
+// `lut` is from [`mpt_lut_parse`]; `rgb` and `out` hold `count × 3`
+// floats.
+void mpt_lut_apply_rgb(const struct MptLut *lut, const float *rgb, float *out, size_t count);
+
 // Frees a LUT. Null is fine.
 //
 // # Safety
@@ -100,6 +117,11 @@ int mpt_scope(int kind,
 // A generated shader's source (`MPT_SHADER_*`), NUL-terminated and
 // static; null for an unknown dialect.
 const char *mpt_shader_source(int dialect);
+
+// The shaders' uniforms in the order [`mpt_uniforms`] writes them:
+// `name:floats per element:array length`, separated by `;`, with samplers
+// at 0 floats. NUL-terminated and static.
+const char *mpt_uniform_table(void);
 
 #ifdef __cplusplus
 }  // extern "C"
