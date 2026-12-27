@@ -62,6 +62,30 @@ void main() {
     });
   });
 
+  testWidgets('a picture enlarged 4 times marks the edges of the original with a step of 4', (tester) async {
+    await tester.runAsync(() async {
+      Uint8List enlarged(Uint8List px) => Uint8List.fromList([
+            for (var y = 0; y < h * 4; y++)
+              for (var x = 0; x < w * 4; x++)
+                for (var c = 0; c < 4; c++) px[(y ~/ 4 * w + x ~/ 4) * 4 + c],
+          ]);
+      final peaking = cases.firstWhere((c) => c['name'] == 'peaking');
+      final shader = (await ui.FragmentProgram.fromAsset('shaders/picture_tools.frag')).fragmentShader();
+      final input = await _image(w * 4, h * 4, enlarged(base64Decode(data['image'] as String)));
+      shader.setImageSampler(0, input, filterQuality: ui.FilterQuality.none);
+      PictureToolsProgram.configure(
+        shader,
+        PictureToolsParams.fromJson({...peaking['params'] as Map<String, dynamic>, 'peaking_step': 4}),
+        width: w * 4.0,
+        height: h * 4.0,
+        blank: await PictureToolsProgram.blank(),
+        setSize: true,
+      );
+      final out = await _draw(shader, w * 4, h * 4);
+      expect(_beyond2(out, enlarged(base64Decode(peaking['expected'] as String))), 0);
+    });
+  });
+
   testWidgets('without shader image filters the child is shown as it is', (tester) async {
     expect(ui.ImageFilter.isShaderFilterSupported, isFalse, reason: 'the test renderer has none');
     await tester.pumpWidget(const PictureToolsFilter(

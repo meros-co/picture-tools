@@ -85,7 +85,7 @@ void mpt_string_free(char *s);
 // The shader uniforms' values, flattened in `shaders/uniforms.json` order,
 // for the tools in `params_json` (a `PictureToolsParams` as JSON, plus
 // optional `"size": [w, h]` and `"lut_size": N`) at `time_s`. Writes up to
-// `cap` floats to `out` and returns how many there are (64), or 0 when the
+// `cap` floats to `out` and returns how many there are (65), or 0 when the
 // JSON is invalid.
 //
 // # Safety

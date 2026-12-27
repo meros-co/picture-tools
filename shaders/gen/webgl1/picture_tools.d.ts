@@ -22,6 +22,7 @@ export type UniformName =
   | 'u_zebra_style'
   | 'u_peak'
   | 'u_peak_color'
+  | 'u_peak_step'
   | 'u_input'
   | 'u_lut_tex';
 

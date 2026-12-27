@@ -11,7 +11,7 @@ final class MerosPictureToolsTests: XCTestCase {
         p.zebras = [.init(level: 0.95)]
         p.zebraStyle = .animated(stripePx: 8, speedPxPerS: 40)
         let u = PictureToolsRenderer.uniforms(p, width: 640, height: 360, time: 2)
-        XCTAssertEqual(u.count, 64)
+        XCTAssertEqual(u.count, 65)
         XCTAssertEqual(Array(u[0..<3]), [640, 360, 2])
     }
 
@@ -30,6 +30,14 @@ final class MerosPictureToolsTests: XCTestCase {
         XCTAssertFalse(p.animates)
         let peaking = try JSONDecoder().decode(PictureToolsParams.Peaking.self, from: Data(#"{"threshold":0.12}"#.utf8))
         XCTAssertEqual(peaking, .init(threshold: 0.12, color: [1, 0, 0]))
+    }
+
+    func testThePeakingStepComesLastAndDefaultsTo1() throws {
+        var p = PictureToolsParams()
+        XCTAssertEqual(PictureToolsRenderer.uniforms(p, width: 1, height: 1, time: 0).last, 1)
+        p.peakingStep = 2.5
+        XCTAssertEqual(PictureToolsRenderer.uniforms(p, width: 1, height: 1, time: 0).last, 2.5)
+        XCTAssertEqual(try JSONDecoder().decode(PictureToolsParams.self, from: JSONEncoder().encode(p)), p)
     }
 
     func testScopesThroughTheABI() {
@@ -119,6 +127,48 @@ final class MerosPictureToolsTests: XCTestCase {
         let h: Int
         let image: Data
         let cases: [Case]
+    }
+
+    /// A picture enlarged 4 times marks the original's edges with a step
+    /// of 4.
+    func testAnEnlargedPictureMarksTheOriginalsEdges() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw XCTSkip("no Metal device")
+        }
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "shader_cases", withExtension: "json"))
+        let data = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: file))
+        let c = try XCTUnwrap(data.cases.first { $0.name == "peaking" })
+        let (w, h) = (data.w * 4, data.h * 4)
+        func enlarged(_ picture: Data) -> [UInt8] {
+            let px = [UInt8](picture)
+            return (0..<(w * h * 4)).map { i in
+                let (x, y) = (i / 4 % w, i / 4 / w)
+                return px[(y / 4 * data.w + x / 4) * 4 + i % 4]
+            }
+        }
+        let renderer = try PictureToolsRenderer(device: device, pixelFormat: .rgba8Unorm)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = [.shaderRead, .renderTarget]
+        let input = try XCTUnwrap(device.makeTexture(descriptor: d))
+        input.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: enlarged(data.image), bytesPerRow: w * 4)
+        let output = try XCTUnwrap(device.makeTexture(descriptor: d))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = output
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let encoder = try XCTUnwrap(buffer.makeRenderCommandEncoder(descriptor: pass))
+        var params = c.params
+        params.peakingStep = 4
+        renderer.encode(into: encoder, input: input, params: params, width: w, height: h)
+        encoder.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        var out = [UInt8](repeating: 0, count: w * h * 4)
+        output.getBytes(&out, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        let want = enlarged(c.expected)
+        let worst = out.indices.filter { $0 % 4 != 3 }.map { abs(Int(out[$0]) - Int(want[$0])) }.max() ?? 0
+        XCTAssertLessThanOrEqual(worst, 2)
     }
 
     /// The Metal shader against the Rust CPU reference (`apply_cpu`), on

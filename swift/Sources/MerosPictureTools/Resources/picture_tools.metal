@@ -30,6 +30,7 @@ struct MptUniforms {
   float u_zebra_style;
   float u_peak;
   packed_float3 u_peak_color;
+  float u_peak_step;
 };
 
 struct MptVertexOut {
@@ -132,12 +133,14 @@ float4 mpt_shade(float2 frag, constant MptUniforms& u, texture2d<float> u_input,
     }
   }
 
-  // Focus peaking: the luma Laplacian over the four neighbors.
+  // Focus peaking: the luma Laplacian over the four neighbors, a step away
+  // (the next pixels where it isn't set).
   if (u.u_peak > 0.0) {
-    float left = mpt_luma(mpt_picture(frag + float2(-1.0, 0.0), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
-    float right = mpt_luma(mpt_picture(frag + float2(1.0, 0.0), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
-    float up = mpt_luma(mpt_picture(frag + float2(0.0, -1.0), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
-    float down = mpt_luma(mpt_picture(frag + float2(0.0, 1.0), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
+    float d = u.u_peak_step > 0.0 ? u.u_peak_step : 1.0;
+    float left = mpt_luma(mpt_picture(frag + float2(-d, 0.0), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
+    float right = mpt_luma(mpt_picture(frag + float2(d, 0.0), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
+    float up = mpt_luma(mpt_picture(frag + float2(0.0, -d), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
+    float down = mpt_luma(mpt_picture(frag + float2(0.0, d), u, u_input, u_lut_tex, smp), u, u_input, u_lut_tex, smp);
     if (abs(4.0 * y - left - right - up - down) > u.u_peak) {
       o = float3(u.u_peak_color);
     }

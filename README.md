@@ -57,6 +57,11 @@ let pic = scopes::Picture::from_rgba(&rgba, 480, 270, 480 * 4, &o);
 let waveform = scopes::compute(scopes::ScopeKind::Waveform, &pic, &o); // 256 × 256 intensities
 ```
 
+A picture shown enlarged takes its zoom as `peaking_step` (`peakingStep` in
+Dart and Swift, `u_peak_step` in the shaders): peaking then compares pixels
+that far apart, in output pixels, and marks the original's edges. It is 1, the
+next pixels, unless set.
+
 `std` and `serde` only; builds for desktop, mobile, tvOS and
 `wasm32-unknown-unknown` with Rust 1.89 or later.
 

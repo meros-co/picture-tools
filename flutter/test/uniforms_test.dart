@@ -32,14 +32,25 @@ void main() {
     expect(const PictureToolsParams().uniforms(width: 1, height: 1).length, table['floats']);
   });
 
-  test('peaking without a color in JSON is red, in 64 floats', () {
+  test('peaking without a color in JSON is red, in 65 floats', () {
     final p = PictureToolsParams.fromJson({
       'peaking': {'threshold': 0.12},
     });
     expect(p.peaking!.color, [1.0, 0.0, 0.0]);
     final u = p.uniforms(width: 1, height: 1);
-    expect(u.length, 64);
-    expect(u.sublist(61), [1.0, 0.0, 0.0]);
+    expect(u.length, 65);
+    expect(u.sublist(61, 64), [1.0, 0.0, 0.0]);
+  });
+
+  test('the peaking step comes last, 1 when left out or not above 0', () {
+    double step(PictureToolsParams p) => p.uniforms(width: 1, height: 1).last;
+    expect(step(const PictureToolsParams()), 1);
+    expect(step(PictureToolsParams.fromJson({})), 1);
+    expect(step(PictureToolsParams.fromJson({'peaking_step': 4})), 4);
+    expect(step(const PictureToolsParams(peakingStep: 2.5)), 2.5);
+    for (final bad in [0.0, -1.0, double.nan, double.infinity]) {
+      expect(step(PictureToolsParams(peakingStep: bad)), 1);
+    }
   });
 
   test('identity is the Rust crate\'s rule', () {

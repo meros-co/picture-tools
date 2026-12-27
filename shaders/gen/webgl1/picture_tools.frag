@@ -28,6 +28,7 @@ uniform float u_zebra_speed; // stripe movement; 0 still (px/s)
 uniform float u_zebra_style; // 0 mixed black and white stripes, 1 dark stripes
 uniform float u_peak; // peaking threshold; 0 off (luma)
 uniform vec3 u_peak_color; // peaking color
+uniform float u_peak_step; // distance to the neighbors peaking compares; 0 counts as 1 (px)
 uniform sampler2D u_input; // the picture
 uniform sampler2D u_lut_tex; // the LUT atlas (N²×N); unbound when u_lut is 0
 
@@ -116,12 +117,14 @@ vec4 mpt_shade(vec2 frag) {
     }
   }
 
-  // Focus peaking: the luma Laplacian over the four neighbors.
+  // Focus peaking: the luma Laplacian over the four neighbors, a step away
+  // (the next pixels where it isn't set).
   if (u_peak > 0.0) {
-    float left = mpt_luma(mpt_picture(frag + vec2(-1.0, 0.0)));
-    float right = mpt_luma(mpt_picture(frag + vec2(1.0, 0.0)));
-    float up = mpt_luma(mpt_picture(frag + vec2(0.0, -1.0)));
-    float down = mpt_luma(mpt_picture(frag + vec2(0.0, 1.0)));
+    float d = u_peak_step > 0.0 ? u_peak_step : 1.0;
+    float left = mpt_luma(mpt_picture(frag + vec2(-d, 0.0)));
+    float right = mpt_luma(mpt_picture(frag + vec2(d, 0.0)));
+    float up = mpt_luma(mpt_picture(frag + vec2(0.0, -d)));
+    float down = mpt_luma(mpt_picture(frag + vec2(0.0, d)));
     if (abs(4.0 * y - left - right - up - down) > u_peak) {
       o = u_peak_color;
     }

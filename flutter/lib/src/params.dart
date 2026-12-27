@@ -114,6 +114,7 @@ class PictureToolsParams {
     this.zebras = const [],
     this.zebraStyle = const StaticZebras(),
     this.peaking,
+    this.peakingStep = 1,
   });
 
   final PictureRange range;
@@ -126,11 +127,18 @@ class PictureToolsParams {
   final ZebraStyle zebraStyle;
   final Peaking? peaking;
 
+  /// How far away, in output pixels, peaking looks for a pixel's four
+  /// neighbors. A picture shown enlarged takes its zoom (in the output's
+  /// physical pixels), so that the edges marked are the original's; 0 or
+  /// less counts as 1.
+  final double peakingStep;
+
   /// From the Rust crate's JSON form (serde): `{"range": "limited",
   /// "luma": "bt601", "lut": true, "false_color": {"bands": [{"lo", "hi",
   /// "rgb"}], "outside": "grayscale"}, "zebras": [{"level", "band"}],
   /// "zebra_style": {"style": "animated", "stripe_px", "speed_px_per_s"},
-  /// "peaking": {"threshold", "color"}}`; missing fields take defaults.
+  /// "peaking": {"threshold", "color"}, "peaking_step": 1}`; missing fields
+  /// take defaults.
   factory PictureToolsParams.fromJson(Map<String, dynamic> j) {
     List<double> nums(Object? v) => [for (final x in (v as List? ?? const [])) (x as num).toDouble()];
     final fc = j['false_color'] as Map<String, dynamic>?;
@@ -169,6 +177,7 @@ class PictureToolsParams {
               (peak['threshold'] as num).toDouble(),
               color: peak['color'] == null ? Peaking.defaultColor : nums(peak['color']),
             ),
+      peakingStep: (j['peaking_step'] as num? ?? 1).toDouble(),
     );
   }
 
@@ -179,7 +188,7 @@ class PictureToolsParams {
   /// True when the output changes with time (animated zebras).
   bool get animates => zebras.isNotEmpty && zebraStyle is AnimatedZebras;
 
-  /// The shader's floats in `shaders/uniforms.json` order (64 of them),
+  /// The shader's floats in `shaders/uniforms.json` order (65 of them),
   /// for an output of [size] at [timeS] with an N³ LUT.
   List<double> uniforms({
     required double width,
@@ -224,7 +233,8 @@ class PictureToolsParams {
       ..add(speed)
       ..add(style)
       ..add(peaking == null || peaking!.threshold < 0 ? 0 : peaking!.threshold)
-      ..addAll(peaking?.color ?? Peaking.defaultColor);
+      ..addAll(peaking?.color ?? Peaking.defaultColor)
+      ..add(peakingStep > 0 && peakingStep.isFinite ? peakingStep : 1);
     return out;
   }
 }

@@ -47,10 +47,12 @@ impl LumaWeights {
 }
 
 /// What JSON that leaves a number out gets, as every package's own
-/// defaults: stripes 8 px wide moving 40 px a second, and red peaking.
+/// defaults: stripes 8 px wide moving 40 px a second, and red peaking
+/// against the next pixels.
 const STRIPE_PX: f32 = 8.0;
 const SPEED_PX_PER_S: f32 = 40.0;
 const PEAKING_COLOR: [f32; 3] = [1.0, 0.0, 0.0];
+const PEAKING_STEP: f32 = 1.0;
 
 fn stripe_px() -> f32 {
     STRIPE_PX
@@ -62,6 +64,10 @@ fn speed_px_per_s() -> f32 {
 
 fn peaking_color() -> [f32; 3] {
     PEAKING_COLOR
+}
+
+fn is_default_step(step: &f32) -> bool {
+    *step == PEAKING_STEP
 }
 
 /// How zebras are drawn.
@@ -170,7 +176,7 @@ pub struct Peaking {
 }
 
 /// Everything the tools do to a picture.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PictureToolsParams {
     pub range: Range,
@@ -182,6 +188,27 @@ pub struct PictureToolsParams {
     pub zebras: Vec<Zebra>,
     pub zebra_style: ZebraStyle,
     pub peaking: Option<Peaking>,
+    /// How far away, in output pixels, peaking looks for a pixel's four
+    /// neighbors: 1 by default. A picture shown enlarged takes its zoom, so
+    /// that the edges marked are the original's; 0 or less counts as 1.
+    /// Left out of the JSON at its default.
+    #[serde(skip_serializing_if = "is_default_step")]
+    pub peaking_step: f32,
+}
+
+impl Default for PictureToolsParams {
+    fn default() -> Self {
+        Self {
+            range: Range::default(),
+            luma: LumaWeights::default(),
+            lut: false,
+            false_color: None,
+            zebras: Vec::new(),
+            zebra_style: ZebraStyle::default(),
+            peaking: None,
+            peaking_step: PEAKING_STEP,
+        }
+    }
 }
 
 impl PictureToolsParams {
@@ -189,6 +216,11 @@ impl PictureToolsParams {
     /// peaking (a renderer can skip the pass).
     pub fn is_identity(&self) -> bool {
         !self.lut && self.false_color.is_none() && self.zebras.is_empty() && self.peaking.is_none_or(|p| p.threshold <= 0.0)
+    }
+
+    /// [`peaking_step`](Self::peaking_step) as it is used.
+    fn peak_step(&self) -> f32 {
+        if self.peaking_step > 0.0 && self.peaking_step.is_finite() { self.peaking_step } else { PEAKING_STEP }
     }
 
     /// True when the output changes with time (animated zebras), so a
@@ -270,6 +302,7 @@ pub const UNIFORMS: &[UniformDef] = &[
     def("u_zebra_style", Float, 1, "", "0 mixed black and white stripes, 1 dark stripes"),
     def("u_peak", Float, 1, "luma", "peaking threshold; 0 off"),
     def("u_peak_color", Vec3, 1, "", "peaking color"),
+    def("u_peak_step", Float, 1, "px", "distance to the neighbors peaking compares; 0 counts as 1"),
     def("u_input", Sampler2D, 1, "", "the picture"),
     def("u_lut_tex", Sampler2D, 1, "", "the LUT atlas (N²×N); unbound when u_lut is 0"),
 ];
@@ -321,6 +354,7 @@ pub fn uniforms_for(p: &PictureToolsParams, size: [f32; 2], lut_size: u32, time_
             "u_zebra_style" => vec![style],
             "u_peak" => vec![p.peaking.map_or(0.0, |k| k.threshold.max(0.0))],
             "u_peak_color" => p.peaking.map_or(PEAKING_COLOR.to_vec(), |k| k.color.to_vec()),
+            "u_peak_step" => vec![p.peak_step()],
             _ => continue, // samplers
         };
         values.push(v);
@@ -442,6 +476,10 @@ fn shade_row(
     style: f32,
 ) {
     let fc = p.false_color.as_ref();
+    // The neighbors' distance as whole pixels and the rest; between two
+    // pixels the luma is interpolated, as the texture samplers do.
+    let step = p.peak_step();
+    let (whole, part) = (step.floor().min((w + h) as f32) as isize, step.fract());
     for x in 0..w {
         let i = y * w + x;
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -480,7 +518,14 @@ fn shade_row(
                 luma[yy * w + xx]
             };
             let (xi, yi) = (x as isize, y as isize);
-            let edge = (4.0 * l - at(xi - 1, yi) - at(xi + 1, yi) - at(xi, yi - 1) - at(xi, yi + 1)).abs();
+            let neighbor = |dx: isize, dy: isize| {
+                let near = at(xi + dx * whole, yi + dy * whole);
+                if part == 0.0 {
+                    return near;
+                }
+                near + (at(xi + dx * (whole + 1), yi + dy * (whole + 1)) - near) * part
+            };
+            let edge = (4.0 * l - neighbor(-1, 0) - neighbor(1, 0) - neighbor(0, -1) - neighbor(0, 1)).abs();
             if edge > pk.threshold {
                 out = pk.color;
             }
@@ -609,6 +654,117 @@ mod tests {
         }
     }
 
+    /// A picture with edges of several strengths, in every direction and at
+    /// its borders.
+    fn edges(w: usize, h: usize) -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| {
+                let v = ((i % w / 3 * 37 + i / w / 2 * 53 + i % w * (i / w) % 11) % 256) as u8;
+                [v, v / 2, 255 - v, 255]
+            })
+            .collect()
+    }
+
+    /// Each pixel as a block of `n` × `n`.
+    fn enlarged(px: &[u8], w: usize, h: usize, n: usize) -> Vec<u8> {
+        (0..w * n * h * n)
+            .flat_map(|i| {
+                let from = (i / (w * n) / n * w + i % (w * n) / n) * 4;
+                [px[from], px[from + 1], px[from + 2], px[from + 3]]
+            })
+            .collect()
+    }
+
+    /// The rule as it was before the step: the next pixels, borders
+    /// repeated.
+    #[test]
+    fn a_step_of_1_is_the_next_pixels() {
+        let (w, h) = (24usize, 16usize);
+        let (red, picture) = ([255, 0, 0], edges(w, h));
+        let peaking = Some(Peaking { threshold: 0.3, color: [1.0, 0.0, 0.0] });
+        let mut out = picture.clone();
+        apply_cpu(&PictureToolsParams { peaking, ..Default::default() }, None, &mut out, w as u32, h as u32, 0.0);
+        let luma = |x: isize, y: isize| {
+            let i = (y.clamp(0, h as isize - 1) * w as isize + x.clamp(0, w as isize - 1)) as usize * 4;
+            let c = [0, 1, 2].map(|k| picture[i + k] as f32 / 255.0);
+            c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+        };
+        let mut marked = 0;
+        for y in 0..h as isize {
+            for x in 0..w as isize {
+                let i = (y as usize * w + x as usize) * 4;
+                let edge = 4.0 * luma(x, y) - luma(x - 1, y) - luma(x + 1, y) - luma(x, y - 1) - luma(x, y + 1);
+                let want = if edge.abs() > 0.3 { &red[..] } else { &picture[i..i + 3] };
+                assert_eq!(&out[i..i + 3], want, "{x},{y}");
+                marked += usize::from(edge.abs() > 0.3);
+            }
+        }
+        assert!((20..w * h - 20).contains(&marked), "{marked} marked");
+        // Nothing, a negative number and no number at all count as 1.
+        for peaking_step in [1.0, 0.0, -3.0, f32::NAN, f32::INFINITY] {
+            let mut same = picture.clone();
+            let p = PictureToolsParams { peaking, peaking_step, ..Default::default() };
+            apply_cpu(&p, None, &mut same, w as u32, h as u32, 0.0);
+            assert!(same == out, "step {peaking_step}");
+            assert_eq!(uniforms_for(&p, [1.0, 1.0], 33, 0.0).last().unwrap().value, [1.0]);
+        }
+    }
+
+    /// A picture enlarged 4 times marks the original's edges with a step of
+    /// 4, and others with a step of 1.
+    #[test]
+    fn an_enlarged_picture_marks_the_originals_edges() {
+        let (w, h, n) = (24usize, 16usize, 4usize);
+        let picture = edges(w, h);
+        let large = enlarged(&picture, w, h, n);
+        let peaking = Some(Peaking { threshold: 0.3, color: [1.0, 0.0, 0.0] });
+        let run = |peaking_step, picture: &[u8], n: usize| {
+            let mut out = picture.to_vec();
+            let p = PictureToolsParams { peaking, peaking_step, ..Default::default() };
+            apply_cpu(&p, None, &mut out, (w * n) as u32, (h * n) as u32, 0.0);
+            out
+        };
+        let want = enlarged(&run(1.0, &picture, 1), w, h, n);
+        assert!(run(4.0, &large, n) == want);
+        assert!(run(1.0, &large, n) != want);
+    }
+
+    /// Between two pixels the luma is interpolated, and a step past the
+    /// picture takes its borders.
+    #[test]
+    fn a_step_may_be_any_size() {
+        // One row, black to white by quarters: 0, 64, 128, 191, 255.
+        let row = |peaking_step, threshold| {
+            let mut px: Vec<u8> = [0u8, 64, 128, 191, 255].iter().flat_map(|&v| [v, v, v, 255]).collect();
+            let p = PictureToolsParams { peaking: Some(Peaking { threshold, color: [1.0, 0.0, 0.0] }), peaking_step, ..Default::default() };
+            apply_cpu(&p, None, &mut px, 5, 1, 0.0);
+            px.chunks(4).map(|q| q[..3] == [255, 0, 0]).collect::<Vec<_>>()
+        };
+        // At the ends 1.5 pixels are 3/8 of the way; in between the slope is
+        // even, but for the second and fourth, which reach half a pixel past
+        // the border.
+        assert_eq!(row(1.5, 0.37), [true, false, false, false, true]);
+        assert_eq!(row(1.5, 0.38), [false; 5]);
+        assert_eq!(row(1.5, 0.1), [true, true, false, true, true]);
+        assert_eq!(row(1000.0, 0.99), [true, false, false, false, true]);
+        assert_eq!(row(f32::MAX, 0.99), [true, false, false, false, true]);
+    }
+
+    /// The step is the last float, 1 in JSON that leaves it out, and left
+    /// out at 1, so that JSON from before it stays the same.
+    #[test]
+    fn the_step_comes_last_and_is_1_when_left_out() {
+        let read = |json: &str| serde_json::from_str::<PictureToolsParams>(json).unwrap();
+        assert_eq!(read(r#"{"peaking":{"threshold":0.1}}"#).peaking_step, 1.0);
+        let p = read(r#"{"peaking_step":2.5}"#);
+        assert_eq!(p, PictureToolsParams { peaking_step: 2.5, ..Default::default() });
+        assert_eq!(read(&serde_json::to_string(&p).unwrap()), p);
+        assert!(!serde_json::to_string(&PictureToolsParams::default()).unwrap().contains("step"));
+        let u = uniforms_for(&p, [1.0, 1.0], 33, 0.0);
+        assert_eq!((u.last().unwrap().name, &u.last().unwrap().value[..]), ("u_peak_step", &[2.5][..]));
+        assert!(p.is_identity(), "a step alone draws nothing");
+    }
+
     #[test]
     fn limited_range_and_bt601_move_the_levels() {
         // Video white (235) is 100% in limited range, 92% in full range.
@@ -659,7 +815,7 @@ mod tests {
         let want: Vec<&str> = UNIFORMS.iter().filter(|d| d.kind != Sampler2D).map(|d| d.name).collect();
         assert_eq!(names, want);
         assert_eq!(u.iter().map(|x| x.value.len()).sum::<usize>(), uniform_float_count());
-        assert_eq!(uniform_float_count(), 64);
+        assert_eq!(uniform_float_count(), 65);
         let get = |n: &str| u.iter().find(|x| x.name == n).unwrap().value.clone();
         assert_eq!(get("u_time"), vec![1.5]);
         assert_eq!(get("u_fc_outside"), vec![1.0]);
@@ -778,6 +934,7 @@ mod tests {
             zebras: vec![Zebra { level: 0.95, band: None }, Zebra { level: 0.5, band: Some(0.025) }],
             zebra_style: ZebraStyle::Animated { stripe_px: 8.0, speed_px_per_s: 40.0 },
             peaking: Some(Peaking { threshold: 0.1, color: [1.0, 0.1, 0.1] }),
+            peaking_step: 4.0,
         };
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<PictureToolsParams>(&json).unwrap(), p);

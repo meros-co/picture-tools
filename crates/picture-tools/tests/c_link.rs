@@ -41,7 +41,7 @@ int main(void) {
 
   const char *table = mpt_uniform_table();
   CHECK(strncmp(table, "u_size:2:1;", 11) == 0 && strstr(table, ";u_fc_rgb:3:8;"));
-  CHECK(mpt_uniforms("{\"peaking\":{\"threshold\":0.1}}", 0.0f, NULL, 0) == 64);
+  CHECK(mpt_uniforms("{\"peaking\":{\"threshold\":0.1}}", 0.0f, NULL, 0) == 65);
   CHECK(mpt_shader_source(MPT_SHADER_GLES3) != NULL);
 
   uint8_t px[8 * 8 * 4];

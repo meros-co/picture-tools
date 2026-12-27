@@ -158,7 +158,7 @@ pub unsafe extern "C" fn mpt_string_free(s: *mut c_char) {
 /// The shader uniforms' values, flattened in `shaders/uniforms.json` order,
 /// for the tools in `params_json` (a `PictureToolsParams` as JSON, plus
 /// optional `"size": [w, h]` and `"lut_size": N`) at `time_s`. Writes up to
-/// `cap` floats to `out` and returns how many there are (64), or 0 when the
+/// `cap` floats to `out` and returns how many there are (65), or 0 when the
 /// JSON is invalid.
 ///
 /// # Safety
@@ -320,7 +320,7 @@ mod tests {
     fn uniforms_and_scopes_through_the_abi() {
         let json = c"{\"size\":[640,360],\"zebras\":[{\"level\":0.95}],\"zebra_style\":{\"style\":\"animated\",\"stripe_px\":8,\"speed_px_per_s\":40}}";
         let n = unsafe { mpt_uniforms(json.as_ptr(), 2.0, std::ptr::null_mut(), 0) };
-        assert_eq!(n, 64);
+        assert_eq!(n, 65);
         let mut f = vec![0f32; n];
         unsafe { mpt_uniforms(json.as_ptr(), 2.0, f.as_mut_ptr(), n) };
         assert_eq!(&f[..3], &[640.0, 360.0, 2.0]);

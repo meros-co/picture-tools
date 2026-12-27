@@ -95,12 +95,14 @@ vec4 mpt_shade(vec2 frag MPT_ARGS) {
     }
   }
 
-  // Focus peaking: the luma Laplacian over the four neighbors.
+  // Focus peaking: the luma Laplacian over the four neighbors, a step away
+  // (the next pixels where it isn't set).
   if (U.u_peak > 0.0) {
-    float left = mpt_luma(mpt_picture(frag + vec2(-1.0, 0.0) MPT_PASS) MPT_PASS);
-    float right = mpt_luma(mpt_picture(frag + vec2(1.0, 0.0) MPT_PASS) MPT_PASS);
-    float up = mpt_luma(mpt_picture(frag + vec2(0.0, -1.0) MPT_PASS) MPT_PASS);
-    float down = mpt_luma(mpt_picture(frag + vec2(0.0, 1.0) MPT_PASS) MPT_PASS);
+    float d = U.u_peak_step > 0.0 ? U.u_peak_step : 1.0;
+    float left = mpt_luma(mpt_picture(frag + vec2(-d, 0.0) MPT_PASS) MPT_PASS);
+    float right = mpt_luma(mpt_picture(frag + vec2(d, 0.0) MPT_PASS) MPT_PASS);
+    float up = mpt_luma(mpt_picture(frag + vec2(0.0, -d) MPT_PASS) MPT_PASS);
+    float down = mpt_luma(mpt_picture(frag + vec2(0.0, d) MPT_PASS) MPT_PASS);
     if (abs(4.0 * y - left - right - up - down) > U.u_peak) {
       o = U.u_peak_color;
     }

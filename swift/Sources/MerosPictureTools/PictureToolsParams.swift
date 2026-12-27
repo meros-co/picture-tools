@@ -115,14 +115,32 @@ public struct PictureToolsParams: Codable, Equatable {
     public var zebras: [Zebra] = []
     public var zebraStyle: ZebraStyle = .still(stripePx: 8)
     public var peaking: Peaking?
+    /// How far away, in output pixels, peaking looks for a pixel's four
+    /// neighbors. A picture shown enlarged takes its zoom, so that the edges
+    /// marked are the original's; 0 or less counts as 1.
+    public var peakingStep: Float = 1
 
     enum CodingKeys: String, CodingKey {
         case range, luma, lut, zebras, peaking
         case falseColor = "false_color"
         case zebraStyle = "zebra_style"
+        case peakingStep = "peaking_step"
     }
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        range = try c.decode(Range.self, forKey: .range)
+        luma = try c.decode(LumaWeights.self, forKey: .luma)
+        lut = try c.decode(Bool.self, forKey: .lut)
+        falseColor = try c.decodeIfPresent(FalseColor.self, forKey: .falseColor)
+        zebras = try c.decode([Zebra].self, forKey: .zebras)
+        zebraStyle = try c.decode(ZebraStyle.self, forKey: .zebraStyle)
+        peaking = try c.decodeIfPresent(Peaking.self, forKey: .peaking)
+        // Left out at its default.
+        peakingStep = try c.decodeIfPresent(Float.self, forKey: .peakingStep) ?? 1
+    }
 
     /// A camera app's false color.
     public static let falseColorCamera: [FalseColorBand] = [

@@ -256,6 +256,47 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
     assert_eq!(results.len(), all.len() * 2 + 1 + 2);
 }
 
+/// Peaking against pixels further away, as for an enlarged picture, and
+/// with the step not set at all, which is the next pixels.
+#[test]
+fn peaking_by_a_step_matches_the_cpu_reference() {
+    let Some(browser) = browser() else {
+        eprintln!("no Chromium-based browser; skipped (set PICTURE_TOOLS_BROWSER)");
+        return;
+    };
+    let image = picture();
+    let peaking = Some(Peaking { threshold: 0.15, color: [1.0, 0.0, 0.0] });
+    let mut offset = 0;
+    let mut uniforms = Vec::new();
+    for u in uniforms_for(&PictureToolsParams::default(), [0.0; 2], 33, 0.0) {
+        uniforms.push(serde_json::json!({ "name": u.name, "type": u.kind.glsl(), "offset": offset, "size": u.value.len() }));
+        offset += u.value.len();
+    }
+    let cases: Vec<serde_json::Value> = [("not set", 1.0, true), ("1", 1.0, false), ("2", 2.0, false), ("4", 4.0, false), ("200", 200.0, false)]
+        .iter()
+        .map(|&(name, peaking_step, unset)| {
+            let p = PictureToolsParams { peaking, peaking_step, ..Default::default() };
+            let mut expected = image.clone();
+            apply_cpu(&p, None, &mut expected, W, H, 0.0);
+            let mut floats: Vec<f32> = uniforms_for(&p, [W as f32, H as f32], 33, 0.0).into_iter().flat_map(|u| u.value).collect();
+            if unset {
+                *floats.last_mut().unwrap() = 0.0;
+            }
+            serde_json::json!({ "name": format!("step {name}"), "uniforms": floats, "lut": null, "expected": b64(&expected) })
+        })
+        .collect();
+    let want = cases.len() * 2 + 1;
+    let data = serde_json::json!({
+        "w": W, "h": H, "image": b64(&image),
+        "webgl1": WEBGL1_FRAGMENT, "gles3": GLES3_FRAGMENT, "gles3_external": external_input(),
+        "uniforms": uniforms, "cases": cases, "controller": [],
+    });
+    let results = run(&browser, "step", HARNESS, &data);
+    let failed: Vec<&serde_json::Value> = results.iter().filter(|r| r.get("error").is_some() || r["over"] != 0).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert_eq!(results.len(), want);
+}
+
 /// Runs `harness` with `data` in the browser: the results it leaves in the
 /// page.
 fn run(browser: &Path, name: &str, harness: &str, data: &serde_json::Value) -> Vec<serde_json::Value> {

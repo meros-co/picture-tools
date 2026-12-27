@@ -32,6 +32,7 @@ export const UNIFORMS = Object.freeze({
   u_zebra_style: 'float',
   u_peak: 'float',
   u_peak_color: 'vec3',
+  u_peak_step: 'float',
   u_input: 'sampler2D',
   u_lut_tex: 'sampler2D',
 });
