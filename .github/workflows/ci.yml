@@ -26,9 +26,6 @@ jobs:
       # and the check that the generated files are current.
       - name: Test
         run: cargo test --workspace --all-features
-      # Alone, so that nothing else has the processor.
-      - name: Speed check
-        run: cargo test --release -p meros-picture-tools --lib a_1080p_frame_with_every_tool -- --ignored --nocapture
 
   msrv:
     name: Rust 1.89

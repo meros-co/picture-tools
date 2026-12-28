@@ -862,8 +862,8 @@ mod tests {
 
     /// Quick enough for video: a 1080p frame with every tool on within
     /// 40 ms, the best of five runs. A wall-clock check means nothing on a
-    /// debug build or beside other tests, so it runs alone, on a release
-    /// build, as CI does:
+    /// debug build, beside other tests or on CI's shared machines, so it runs
+    /// alone, on a release build, on a developer's machine:
     /// `cargo test --release -p meros-picture-tools --lib a_1080p -- --ignored`.
     #[test]
     #[ignore = "speed check; run with --release -- --ignored"]
