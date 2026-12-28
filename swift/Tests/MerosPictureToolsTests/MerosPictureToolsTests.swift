@@ -50,9 +50,8 @@ final class MerosPictureToolsTests: XCTestCase {
     /// The Metal shader over a solid picture with no tools gives the
     /// picture back, with no LUT texture of its own bound.
     func testTheMetalShaderDrawsThePicture() throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-            throw XCTSkip("no Metal device")
-        }
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "this test needs a Metal device")
+        let queue = try XCTUnwrap(device.makeCommandQueue())
         let renderer = try PictureToolsRenderer(device: device, pixelFormat: .rgba8Unorm)
         let (w, h) = (32, 16)
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
@@ -132,9 +131,8 @@ final class MerosPictureToolsTests: XCTestCase {
     /// A picture enlarged 4 times marks the original's edges with a step
     /// of 4.
     func testAnEnlargedPictureMarksTheOriginalsEdges() throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-            throw XCTSkip("no Metal device")
-        }
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "this test needs a Metal device")
+        let queue = try XCTUnwrap(device.makeCommandQueue())
         let file = try XCTUnwrap(Bundle.module.url(forResource: "shader_cases", withExtension: "json"))
         let data = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: file))
         let c = try XCTUnwrap(data.cases.first { $0.name == "peaking" })
@@ -174,9 +172,8 @@ final class MerosPictureToolsTests: XCTestCase {
     /// The Metal shader against the Rust CPU reference (`apply_cpu`), on
     /// the case set every dialect shares: within ±2 code values.
     func testTheMetalShaderMatchesTheCPUReference() throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-            throw XCTSkip("no Metal device")
-        }
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "this test needs a Metal device")
+        let queue = try XCTUnwrap(device.makeCommandQueue())
         let file = try XCTUnwrap(Bundle.module.url(forResource: "shader_cases", withExtension: "json"))
         let data = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: file))
         let renderer = try PictureToolsRenderer(device: device, pixelFormat: .rgba8Unorm)

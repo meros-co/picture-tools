@@ -2,8 +2,10 @@
 //! 3.00) run in headless Chromium against `apply_cpu`, and the WebGL 1
 //! shader with a production controller's presets against that controller's
 //! own shader. The web modules run there too: the WebGL 1 binder on every
-//! case, and the scopes' graticule against the controller's own. Needs a Chromium-based browser: `PICTURE_TOOLS_BROWSER`, or
-//! Chrome, Edge or Chromium where they normally install; skipped without one.
+//! case, and the scopes' graticule against the controller's own.
+//!
+//! Needs a Chromium-based browser: `PICTURE_TOOLS_BROWSER`, or Chrome, Edge or
+//! Chromium where they normally install.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,9 +18,9 @@ use meros_picture_tools::tools::*;
 const W: u32 = 96;
 const H: u32 = 64;
 
-fn browser() -> Option<PathBuf> {
+fn browser() -> PathBuf {
     if let Ok(p) = std::env::var("PICTURE_TOOLS_BROWSER") {
-        return Some(p.into());
+        return p.into();
     }
     [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -31,6 +33,7 @@ fn browser() -> Option<PathBuf> {
     .iter()
     .map(PathBuf::from)
     .find(|p| p.exists())
+    .expect("this test needs a Chromium-based browser (set PICTURE_TOOLS_BROWSER)")
 }
 
 /// A test picture: a luma ramp, 75% bars, a ramp into clipping, a hard
@@ -188,10 +191,7 @@ fn external_input() -> String {
 
 #[test]
 fn shaders_match_the_cpu_reference_and_the_controller() {
-    let Some(browser) = browser() else {
-        eprintln!("no Chromium-based browser; skipped (set PICTURE_TOOLS_BROWSER)");
-        return;
-    };
+    let browser = browser();
     let image = picture();
     let uniform_table: serde_json::Value = serde_json::from_str(meros_picture_tools::shaders::UNIFORMS_JSON).unwrap();
     let uniforms: Vec<serde_json::Value> = uniform_table["uniforms"]
@@ -260,10 +260,7 @@ fn shaders_match_the_cpu_reference_and_the_controller() {
 /// with the step not set at all, which is the next pixels.
 #[test]
 fn peaking_by_a_step_matches_the_cpu_reference() {
-    let Some(browser) = browser() else {
-        eprintln!("no Chromium-based browser; skipped (set PICTURE_TOOLS_BROWSER)");
-        return;
-    };
+    let browser = browser();
     let image = picture();
     let peaking = Some(Peaking { threshold: 0.15, color: [1.0, 0.0, 0.0] });
     let mut offset = 0;
@@ -470,10 +467,7 @@ const exact = (a, b) => { let over = 0; for (let i = 0; i < b.length; i++) if (a
 /// each luma's targets are the crate's.
 #[test]
 fn the_web_modules_bind_and_draw_as_the_controller_does() {
-    let Some(browser) = browser() else {
-        eprintln!("no Chromium-based browser; skipped (set PICTURE_TOOLS_BROWSER)");
-        return;
-    };
+    let browser = browser();
     let image = picture();
     let values = |p: &PictureToolsParams, lut_size, time_s| -> serde_json::Map<String, serde_json::Value> {
         uniforms_for(p, [W as f32, H as f32], lut_size, time_s).into_iter().map(|u| (u.name.to_string(), serde_json::json!(u.value))).collect()

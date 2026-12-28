@@ -1,7 +1,7 @@
 //! The C ABI from C: a small program built against
 //! `include/meros_picture_tools.h` and linked to the crate's shared
 //! library. Needs a C compiler that takes gcc's arguments (`CC`, or cc,
-//! gcc or clang on the path); skipped without one.
+//! gcc or clang on the path).
 #![cfg(not(target_os = "android"))]
 
 use std::path::{Path, PathBuf};
@@ -57,9 +57,13 @@ int main(void) {
 }
 "#;
 
-fn compiler() -> Option<String> {
+fn compiler() -> String {
     let given = std::env::var("CC").ok();
-    given.into_iter().chain(["cc", "gcc", "clang"].map(String::from)).find(|cc| Command::new(cc).arg("--version").output().is_ok_and(|o| o.status.success()))
+    given
+        .into_iter()
+        .chain(["cc", "gcc", "clang"].map(String::from))
+        .find(|cc| Command::new(cc).arg("--version").output().is_ok_and(|o| o.status.success()))
+        .expect("this test needs a C compiler (set CC)")
 }
 
 /// The crate's shared library, where cargo says it is.
@@ -85,10 +89,7 @@ fn shared_library() -> PathBuf {
 
 #[test]
 fn a_c_program_links_and_runs() {
-    let Some(cc) = compiler() else {
-        eprintln!("no C compiler; skipped (set CC)");
-        return;
-    };
+    let cc = compiler();
     let library = shared_library();
     let name = library.file_name().unwrap();
     let dir = std::env::temp_dir().join(format!("picture-tools-c-{}", std::process::id()));
