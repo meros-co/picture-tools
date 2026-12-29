@@ -79,6 +79,8 @@ void main() {
     ('vectorscope', _vectorscope()),
     ('histogram', _histogram()),
   ]) {
+    // One pixel of the histogram is a step of blue brighter on macOS.
+    final goldens = Platform.isMacOS && name == 'histogram' ? 'goldens/macos' : 'goldens';
     testWidgets('a $name draws with its graticule', (tester) async {
       await tester.runAsync(() async {
         await tester.pumpWidget(_view(frame));
@@ -86,7 +88,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 200));
       });
       await tester.pump();
-      await expectLater(find.byType(RepaintBoundary).first, matchesGoldenFile('goldens/scope_$name.png'));
+      await expectLater(find.byType(RepaintBoundary).first, matchesGoldenFile('$goldens/scope_$name.png'));
     });
   }
 
