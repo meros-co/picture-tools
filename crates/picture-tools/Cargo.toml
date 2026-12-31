@@ -26,7 +26,7 @@ serde_json = { version = "1", optional = true }
 [dev-dependencies]
 serde_json = "1"
 # Detailed, moving pictures at the sizes of real video.
-test-picture = { git = "https://github.com/meros-co/omt-rs.git", rev = "e6d13f84f6efc6da378ba9337d2e3329f486adda" }
+test-picture = { git = "https://github.com/meros-co/omt-rs.git", rev = "89cb561f58504d19406fc42751a5827fb25d01f5" }
 
 # They draw the case set the generator's fixtures come from.
 [[test]]
