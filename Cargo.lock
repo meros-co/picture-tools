@@ -20,6 +20,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "test-picture",
 ]
 
 [[package]]
@@ -100,6 +101,11 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "test-picture"
+version = "0.1.0"
+source = "git+https://github.com/meros-co/omt-rs.git?rev=d347bd51839997eba36e6c9d903328d379a0bc98#d347bd51839997eba36e6c9d903328d379a0bc98"
 
 [[package]]
 name = "unicode-ident"
