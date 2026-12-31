@@ -148,15 +148,16 @@ function controller(mode, zebra, time) {
     gl.uniform1f(gl.getUniformLocation(p, 'time'), time);
   });
 }
-function compare(a, b) {
+// `also`: other results that are right for a value exactly on a level.
+function compare(a, b, also = []) {
   let max = 0, over = 0, at = -1;
-  for (let i = 0; i < a.length; i++) { if (i % 4 == 3) continue; const d = Math.abs(a[i] - b[i]); if (d > 2) { over++; if (at < 0) at = i >> 2; } if (d > max) max = d; }
+  for (let i = 0; i < a.length; i++) { if (i % 4 == 3) continue; const d = Math.min(...[b, ...also].map((e) => Math.abs(a[i] - e[i]))); if (d > 2) { over++; if (at < 0) at = i >> 2; } if (d > max) max = d; }
   return { max, over, at };
 }
 const results = [];
 for (const k of D.cases) {
   for (const dialect of ['webgl1', 'gles3']) {
-    try { results.push({ name: k.name + ' (' + dialect + ')', ...compare(ours(dialect, k), bytes(k.expected)) }); }
+    try { results.push({ name: k.name + ' (' + dialect + ')', ...compare(ours(dialect, k), bytes(k.expected), (k.also || []).map(bytes)) }); }
     catch (e) { results.push({ name: k.name + ' (' + dialect + ')', error: String(e) }); }
   }
 }
@@ -166,7 +167,7 @@ for (const [name, source] of [['external input', D.gles3_external]]) {
   try {
     const plain = D.gles3; D.gles3 = source;
     const k = D.cases[0];
-    results.push({ name, ...compare(ours('gles3', k), bytes(k.expected)) });
+    results.push({ name, ...compare(ours('gles3', k), bytes(k.expected), (k.also || []).map(bytes)) });
     D.gles3 = plain;
   } catch (e) { results.push({ name, error: String(e) }); }
 }
@@ -289,6 +290,71 @@ fn peaking_by_a_step_matches_the_cpu_reference() {
         "uniforms": uniforms, "cases": cases, "controller": [],
     });
     let results = run(&browser, "step", HARNESS, &data);
+    let failed: Vec<&serde_json::Value> = results.iter().filter(|r| r.get("error").is_some() || r["over"] != 0).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert_eq!(results.len(), want);
+}
+
+/// A detailed 1080p picture, as people look at: the shaders and the CPU
+/// reference agree on it with every tool on, with a LUT, and with peaking.
+#[test]
+fn a_detailed_1080p_picture_matches_the_cpu_reference() {
+    let browser = browser();
+    let (w, h) = (1920u32, 1080u32);
+    let mut image = Vec::new();
+    test_picture::Clip::new(w as usize, h as usize, test_picture::Format::Rgba).draw(7, false, &mut image);
+    let mut offset = 0;
+    let mut uniforms = Vec::new();
+    for u in uniforms_for(&PictureToolsParams::default(), [0.0; 2], 33, 0.0) {
+        uniforms.push(serde_json::json!({ "name": u.name, "type": u.kind.glsl(), "offset": offset, "size": u.value.len() }));
+        offset += u.value.len();
+    }
+    let all = PictureToolsParams {
+        false_color: Some(FalseColor { bands: FALSE_COLOR_CAMERA.to_vec(), outside: FalseColorOutside::Grayscale }),
+        zebras: vec![Zebra { level: 0.9, band: None }, Zebra { level: 0.5, band: Some(0.025) }],
+        peaking: Some(Peaking { threshold: 0.1, color: [1.0, 0.0, 0.0] }),
+        ..Default::default()
+    };
+    let peaking = PictureToolsParams { peaking: all.peaking, ..Default::default() };
+    let known = cases();
+    let lut = known.iter().find(|k| k.name == "LUT").expect("a case with a LUT");
+    let cases: Vec<serde_json::Value> = [("every tool", &all, None), ("peaking", &peaking, None), ("a LUT", &lut.params, lut.lut.as_ref())]
+        .into_iter()
+        .map(|(name, p, lut)| {
+            let mut expected = image.clone();
+            apply_cpu(p, lut, &mut expected, w, h, 0.0);
+            // Of two million pixels, a few lie exactly on a level or a
+            // band's edge, where the GPU's rounding may take the other side:
+            // what the CPU makes of levels a millionth lower or higher.
+            let also: Vec<String> = [-1e-6, 1e-6]
+                .map(|by| {
+                    let (mut p, mut other) = (p.clone(), image.clone());
+                    p.zebras.iter_mut().for_each(|z| z.level += by);
+                    p.peaking.iter_mut().for_each(|k| k.threshold += by);
+                    for b in p.false_color.iter_mut().flat_map(|f| &mut f.bands) {
+                        b.lo += by;
+                        b.hi += by;
+                    }
+                    apply_cpu(&p, lut, &mut other, w, h, 0.0);
+                    b64(&other)
+                })
+                .to_vec();
+            let floats: Vec<f32> =
+                uniforms_for(p, [w as f32, h as f32], lut.map_or(33, |l| l.size), 0.0).into_iter().flat_map(|u| u.value).collect();
+            let lut = lut.map(|l| {
+                let (w, h, px) = l.atlas_rgba8();
+                serde_json::json!({ "w": w, "h": h, "px": b64(&px) })
+            });
+            serde_json::json!({ "name": name, "uniforms": floats, "lut": lut, "expected": b64(&expected), "also": also })
+        })
+        .collect();
+    let want = cases.len() * 2 + 1;
+    let data = serde_json::json!({
+        "w": w, "h": h, "image": b64(&image),
+        "webgl1": WEBGL1_FRAGMENT, "gles3": GLES3_FRAGMENT, "gles3_external": external_input(),
+        "uniforms": uniforms, "cases": cases, "controller": [],
+    });
+    let results = run(&browser, "1080p", HARNESS, &data);
     let failed: Vec<&serde_json::Value> = results.iter().filter(|r| r.get("error").is_some() || r["over"] != 0).collect();
     assert!(failed.is_empty(), "{failed:#?}");
     assert_eq!(results.len(), want);

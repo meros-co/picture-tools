@@ -883,6 +883,31 @@ mod tests {
         assert!(best < std::time::Duration::from_millis(40), "{best:?}");
     }
 
+    /// The same for detailed, moving pictures: each of 30 at 1080p within a
+    /// picture's time at 25 a second, and at 2160p, which has four times as
+    /// much, within four times that.
+    #[test]
+    #[ignore = "speed check; run with --release -- --ignored"]
+    fn moving_pictures_with_every_tool_keep_up() {
+        assert!(!cfg!(debug_assertions), "the speed check needs a release build (--release)");
+        let p = large_frame().3;
+        for (w, h, limit_ms) in [(1920u32, 1080u32, 40), (3840, 2160, 160)] {
+            let clip = test_picture::Clip::new(w as usize, h as usize, test_picture::Format::Rgba);
+            let mut picture = Vec::new();
+            let mut times: Vec<_> = (0..30)
+                .map(|n| {
+                    clip.draw(n, false, &mut picture);
+                    let start = std::time::Instant::now();
+                    apply_cpu(&p, None, &mut picture, w, h, 0.0);
+                    start.elapsed()
+                })
+                .collect();
+            times.sort();
+            eprintln!("{w}x{h} with every tool: {:?} typical, {:?} at most", times[15], times[29]);
+            assert!(times[29] < std::time::Duration::from_millis(limit_ms), "{w}x{h}: {:?}", times[29]);
+        }
+    }
+
     #[test]
     fn identity_is_nothing_on() {
         assert!(PictureToolsParams::default().is_identity());
